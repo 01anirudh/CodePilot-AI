@@ -224,7 +224,7 @@ async def reviewer_node(state: WorkflowState) -> Command[Literal["supervisor"]]:
             "review_result": result,
             "current_agent": "docs",
             "completed_steps": ["reviewer"],
-            "logs": [{"agent": "reviewer", "status": "completed", "message": f"Review: {result.get('verdict', 'approve')} (score: {result.get('overall_score', 0)}/100)"}],
+            "logs": [{"agent": "reviewer", "status": "completed", "message": f"Review: {result.get('verdict', 'unknown')} (score: {result.get('overall_score', 0)}/100)"}],
         })
     except Exception as e:
         return Command(goto="supervisor", update={    
@@ -232,7 +232,7 @@ async def reviewer_node(state: WorkflowState) -> Command[Literal["supervisor"]]:
             "logs": [{"agent": "reviewer", "status": "error", "message": str(e)}],
             "current_agent": "docs",
             "completed_steps": ["reviewer"],
-            "review_result": {"overall_score": 70, "verdict": "approve"},
+            "review_result": {"overall_score": 0, "verdict": "reject"},
         })  
 
 
@@ -270,6 +270,14 @@ async def human_approval_node(state: WorkflowState) -> Command[Literal["supervis
 
 
 async def github_node(state: WorkflowState) -> Command[Literal["supervisor"]]:
+    from app.agents.release_policy import release_blocker
+    blocker = release_blocker(state)
+    if blocker:
+        return Command(goto=END, update={
+            "errors": [{"agent": "github", "error": blocker}],
+            "logs": [{"agent": "github", "status": "blocked", "message": blocker}],
+            "status": "failed",
+        })
     from app.agents.github_agent import run_github_agent
     try:
         result = await run_github_agent(
