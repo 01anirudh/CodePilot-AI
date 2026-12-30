@@ -2,6 +2,7 @@
 Code Generation Agent — generates new code (classes, functions, APIs, SQL)
 based on task description and repository context.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -14,7 +15,7 @@ Return a JSON object with:
   "files": [
     {
       "path": "relative/file/path.py",
-      "action": "create|modify|delete",
+      "action": "create|modify",
       "content": "full file content here",
       "description": "what was changed and why"
     }
@@ -57,21 +58,24 @@ async def run_codegen_agent(
 
     context_code = ""
     if relevant_code:
-        snippets = [f"// {r['payload'].get('file_path', '')}\n{r['payload'].get('content', '')}" for r in relevant_code[:3]]
+        snippets = [
+            f"// {r['payload'].get('file_path', '')}\n{r['payload'].get('content', '')}"
+            for r in relevant_code[:3]
+        ]
         context_code = "\n\n---\n".join(snippets)
 
     prompt = f"""Task: {task_description}
 
 Repository Context:
-- Language: {repo_analysis.get('language', 'Unknown')}
-- Framework: {repo_analysis.get('framework', 'Unknown')}
-- Architecture: {repo_analysis.get('architecture_pattern', 'Unknown')}
+- Language: {repo_analysis.get("language", "Unknown")}
+- Framework: {repo_analysis.get("framework", "Unknown")}
+- Architecture: {repo_analysis.get("architecture_pattern", "Unknown")}
 
-Action Required: {plan_step.get('action', 'Generate code')}
-Expected Output: {plan_step.get('output', 'Code files')}
+Action Required: {plan_step.get("action", "Generate code")}
+Expected Output: {plan_step.get("output", "Code files")}
 
 Relevant Existing Code:
-{context_code or 'No relevant code found in knowledge base.'}
+{context_code or "No relevant code found in knowledge base."}
 
 Generate the required code changes."""
 
@@ -88,16 +92,7 @@ Generate the required code changes."""
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        result = {
-            "files": [],
-            "summary": f"Code generation for: {task_description}",
-            "dependencies_added": [],
-            "breaking_changes": False,
-            "migration_required": False,
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
     return result

@@ -1,11 +1,13 @@
+import asyncio
+
 """
 Repositories router — CRUD and analysis trigger.
 """
 import re
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select
 
 from app.database import get_db
 from app.models import Repository, RepositoryStatus
@@ -37,20 +39,18 @@ async def list_repositories(
 @router.post("/", response_model=RepositoryResponse, status_code=201)
 async def create_repository(
     data: RepositoryCreate,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     # Parse name from URL if not provided
-    name = data.name
-    full_name = None
-    if data.github_url:
-        m = re.search(r"github\.com/([^/]+/[^/]+?)(?:\.git)?$", data.github_url)
-        if m:
-            full_name = m.group(1)
-            if not name:
-                name = full_name.split("/")[-1]
-
+    match = re.fullmatch(
+        r"https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*?)(?:\.git)?/?",
+        data.github_url,
+    )
+    if not match or len(data.github_url) > 500:
+        raise HTTPException(422, "Expected a GitHub HTTPS repository URL")
+    full_name = match[1]
+    name = data.name or full_name.split("/")[-1]
     repo = Repository(
         id=uuid.uuid4(),
         owner_id=current_user.id,
@@ -62,32 +62,21 @@ async def create_repository(
     )
     db.add(repo)
     await db.flush()
-    await log_action(db, "repository.created", str(current_user.id), "repository", str(repo.id))
-
-    # Trigger async analysis
-    background_tasks.add_task(
-        _trigger_analysis,
-        str(repo.id),
-        data.github_url,
-        current_user.github_token,
+    await log_action(
+        db, "repository.created", str(current_user.id), "repository", str(repo.id)
     )
 
-    return repo
-
-
-async def _trigger_analysis(repo_id: str, github_url: str, github_token: str):
+    # Trigger async analysis
     from app.workers.tasks import analyze_repository
-    task = analyze_repository.delay(repo_id, github_url, github_token)
-    # Update celery task ID
-    from app.database import AsyncSessionLocal
-    async with AsyncSessionLocal() as db:
-        from sqlalchemy import update
-        await db.execute(
-            update(Repository)
-            .where(Repository.id == repo_id)
-            .values(status=RepositoryStatus.ANALYZING)
-        )
+
+    repo.status = RepositoryStatus.ANALYZING
+    await db.commit()
+    try:
+        await asyncio.to_thread(analyze_repository.delay, str(repo.id))
+    except Exception:
+        repo.status = RepositoryStatus.ERROR
         await db.commit()
+    return repo
 
 
 @router.get("/{repository_id}", response_model=RepositoryResponse)
@@ -124,4 +113,6 @@ async def delete_repository(
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
     await db.delete(repo)
-    await log_action(db, "repository.deleted", str(current_user.id), "repository", str(repository_id))
+    await log_action(
+        db, "repository.deleted", str(current_user.id), "repository", str(repository_id)
+    )

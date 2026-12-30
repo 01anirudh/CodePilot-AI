@@ -25,7 +25,9 @@ class Settings(BaseSettings):
     ALLOWED_ORIGINS: list[str] = _DEFAULT_ORIGINS
 
     # Database
-    DATABASE_URL: str = "postgresql+asyncpg://codepilot:codepilot@localhost:5432/codepilot"
+    DATABASE_URL: str = (
+        "postgresql+asyncpg://codepilot:codepilot@localhost:5432/codepilot"
+    )
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
 
@@ -42,7 +44,17 @@ class Settings(BaseSettings):
     QDRANT_COLLECTION_NAME: str = "codepilot_embeddings"
 
     # JWT
-    SECRET_KEY: str = "super-secret-key-change-in-production-please"
+    SECRET_KEY: str
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def strong_signing_key(cls, key):
+        if len(key.encode()) < 32 or key.lower().startswith(
+            ("change", "your-", "replace")
+        ):
+            raise ValueError("Configure a random signing key of at least 32 bytes")
+        return key
+
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
 
@@ -66,6 +78,7 @@ class Settings(BaseSettings):
     EMBEDDING_DIMENSION: int = 1536
 
     # Agents
+    REQUIRE_EXECUTED_TESTS: bool = True
     AGENT_MAX_ITERATIONS: int = 10
     AGENT_TIMEOUT_SECONDS: int = 300
 
@@ -92,7 +105,9 @@ class Settings(BaseSettings):
             v_clean = v.strip()
             if v_clean.startswith("postgres://"):
                 return v_clean.replace("postgres://", "postgresql+asyncpg://", 1)
-            elif v_clean.startswith("postgresql://") and not v_clean.startswith("postgresql+asyncpg://"):
+            elif v_clean.startswith("postgresql://") and not v_clean.startswith(
+                "postgresql+asyncpg://"
+            ):
                 return v_clean.replace("postgresql://", "postgresql+asyncpg://", 1)
             return v_clean
         return v

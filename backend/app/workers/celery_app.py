@@ -23,6 +23,7 @@ celery_app.conf.update(
     task_publish_retry=False,
     task_routes={
         "app.workers.tasks.analyze_repository": {"queue": "analysis"},
+        "app.workers.tasks.resume_workflow": {"queue": "workflows"},
         "app.workers.tasks.run_workflow": {"queue": "workflows"},
         "app.workers.tasks.generate_embeddings": {"queue": "embeddings"},
     },

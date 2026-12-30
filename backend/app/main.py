@@ -1,6 +1,7 @@
 """
 CodePilot AI — FastAPI Application Entry Point
 """
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,16 +25,17 @@ async def lifespan(app: FastAPI):
     try:
         await init_db()
         logger.info("✅ Database initialized")
-    except Exception as e:
-        logger.warning(f"⚠️  Database init skipped (likely no DB yet): {e}")
+    except Exception:
+        logger.warning("Database initialization failed")
 
     # Initialize Qdrant collection
     try:
         from app.services.qdrant_service import ensure_collection
+
         await ensure_collection()
         logger.info("✅ Qdrant collection ready")
-    except Exception as e:
-        logger.warning(f"⚠️  Qdrant init skipped: {e}")
+    except Exception:
+        logger.warning("Optional vector index unavailable")
 
     yield
 
@@ -77,6 +79,7 @@ app.add_middleware(
 
 # ─── Routers ──────────────────────────────────────────────────────────────────
 from app.routers import api_tasks
+
 app.include_router(api_tasks.router)
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(repositories.router, prefix=settings.API_PREFIX)
@@ -104,4 +107,3 @@ async def root():
         "docs": "/docs",
         "version": settings.APP_VERSION,
     }
-

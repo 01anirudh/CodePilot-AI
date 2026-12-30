@@ -1,6 +1,7 @@
 """
 Documentation Agent — generates README, API docs, UML diagrams, and sequence diagrams.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -46,19 +47,21 @@ async def run_docs_agent(
     llm = get_llm(temperature=0.3)
 
     files_summary = "\n".join(
-        [f"- {f['path']}: {f.get('description', 'Modified')}"
-         for f in generated_code.get("files", [])[:5]]
+        [
+            f"- {f['path']}: {f.get('description', 'Modified')}"
+            for f in generated_code.get("files", [])[:5]
+        ]
     )
 
-    prompt = f"""Generate documentation for these changes to a {repo_analysis.get('language', '')} {repo_analysis.get('framework', '')} project.
+    prompt = f"""Generate documentation for these changes to a {repo_analysis.get("language", "")} {repo_analysis.get("framework", "")} project.
 
 Task implemented: {task_description}
 
 Files changed:
-{files_summary or 'No files listed.'}
+{files_summary or "No files listed."}
 
-Architecture: {repo_analysis.get('architecture_pattern', 'Unknown')}
-Services: {', '.join(repo_analysis.get('services', [])[:5])}
+Architecture: {repo_analysis.get("architecture_pattern", "Unknown")}
+Services: {", ".join(repo_analysis.get("services", [])[:5])}
 
 Generate complete documentation including README updates, API docs, and UML diagrams."""
 
@@ -75,18 +78,7 @@ Generate complete documentation including README updates, API docs, and UML diag
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        result = {
-            "readme": f"# Changes\n\n{task_description}\n\n## Files Modified\n\n{files_summary}",
-            "api_docs": "API documentation pending",
-            "uml_diagram": "@startuml\n' UML diagram\n@enduml",
-            "sequence_diagram": "@startuml\n' Sequence diagram\n@enduml",
-            "changelog_entry": f"## Changes\n\n- {task_description}",
-            "inline_comments": [],
-            "summary": "Documentation generated",
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
     return result

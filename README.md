@@ -1,196 +1,52 @@
-# ⚡ CodePilot AI
+# CodePilot AI
 
-> **Autonomous Software Engineering Agent Platform**  
-> A multi-agent AI system that acts as a junior software engineer — analyzing repos, fixing bugs, generating code, writing tests, reviewing PRs, and creating documentation.
+FastAPI and Celery coordinate repository analysis and LangGraph proposal generation. The supported GitHub output is a **draft** on a new branch. Generated tests are text. This project has no isolated test runner, measured coverage or automatic merge.
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-green)](https://fastapi.tiangolo.com)
-[![LangGraph](https://img.shields.io/badge/LangGraph-0.2-purple)](https://langchain-ai.github.io/langgraph/)
-[![React](https://img.shields.io/badge/React-18-blue)](https://react.dev)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
----
-
-## 🏗️ Architecture
-
-```
-Developer Request
-       ↓
-   React UI (Vite)
-       ↓
-  FastAPI Gateway
-       ↓
-  LangGraph StateGraph
-  ┌─────────────────────────────────────────────────┐
-  │  Analyzer → Knowledge → Planner                 │
-  │       ↓         ↓          ↓                    │
-  │  CodeGen → Refactor → Testing → Reviewer → Docs │
-  │                    ↓                            │
-  │             Human Approval                      │
-  │                    ↓                            │
-  │             GitHub Agent → PR                   │
-  └─────────────────────────────────────────────────┘
-       ↓
-  Celery (async) → Redis
-       ↓
-  PostgreSQL + Qdrant
+```mermaid
+flowchart LR
+  UI[React] -->|Bearer| API[FastAPI]
+  API -->|owner checks and decision| DB[(PostgreSQL)]
+  API -->|ID after commit| Q[Redis]
+  Q --> W[Celery]
+  W -->|bounded graph| L[Model provider]
+  W -->|optional search| V[Qdrant]
+  W -->|proposal and revision| DB
+  DB -->|conditional approval claim| W
+  W -->|policy and unchanged base| G[GitHub draft]
+  H[Signed webhook] -->|receipt and audit only| API
 ```
 
-## 🤖 The 9 Agents
+## Verify locally
 
-| Agent | Icon | Responsibility |
-|-------|------|----------------|
-| **Repository Analyzer** | 🔍 | Architecture detection, dependency mapping, complexity scoring |
-| **Knowledge Agent** | 🧠 | Code embeddings in Qdrant, semantic search |
-| **Planner Agent** | 📋 | Task decomposition, multi-agent orchestration |
-| **Code Generation** | ⚡ | Functions, APIs, SQL, components |
-| **Refactoring** | 🔧 | SOLID violations, dead code, code smells |
-| **Testing** | 🧪 | Unit tests, integration tests, mocks, edge cases |
-| **Code Reviewer** | 👁️ | Security, performance, maintainability scoring |
-| **Documentation** | 📚 | README, API docs, UML/sequence diagrams |
-| **GitHub** | 🐙 | Branch, commit, pull request |
+Use Python 3.11 and Node 22. From the repository root, create a virtual environment and activate it, then run the following commands. Tests use an isolated SQLite database and mocked provider and queue boundaries.
 
-## 🚀 Quick Start
-
-### Prerequisites
-- Docker & Docker Compose
-- OpenAI API key (or Gemini/Ollama)
-- GitHub Personal Access Token (optional, for real PRs)
-
-### 1. Clone & Configure
-```bash
-git clone https://github.com/yourname/codepilot-ai
-cd "CodePilot AI"
-cp .env.example .env
-# Edit .env with your API keys
-```
-
-### 2. Start All Services
-```bash
-docker-compose up -d
-```
-
-This starts:
-- 🐘 **PostgreSQL** — `localhost:5432`
-- 🔴 **Redis** — `localhost:6379`
-- 🟡 **Qdrant** — `localhost:6333`
-- 🚀 **FastAPI** — `http://localhost:8000`
-- ⚙️ **Celery Worker** — Background task processing
-- 🌸 **Flower** — `http://localhost:5555` (Celery monitor)
-- ⚛️ **React UI** — `http://localhost:5173`
-
-### 3. Access
-| Service | URL |
-|---------|-----|
-| **Frontend** | http://localhost:5173 |
-| **API Docs** | http://localhost:8000/docs |
-| **Celery Monitor** | http://localhost:5555 |
-| **Qdrant Dashboard** | http://localhost:6333/dashboard |
-
-### 4. First Login
-Register an account at http://localhost:5173/login, then:
-1. **Add a repository** → Connect your GitHub repo URL
-2. **Create a workflow** → Describe your task in natural language
-3. **Watch the agents work** → Live streaming log
-4. **Approve** → Review the plan and approve the PR
-
----
-
-## 🛠️ Local Development (Without Docker)
-
-### Backend
-```bash
+```sh
 cd backend
-python -m venv venv
-venv\Scripts\activate       # Windows
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+python -m pip install -r requirements-test.txt
+python -m pip check
+python -m pytest -q
+python -m pytest -q tests/test_safety.py -k "restart or approve or stale or ownership"
+cd ../frontend
+npm ci --ignore-scripts
+npm run build
 ```
 
-### Celery Worker
-```bash
-cd backend
-celery -A app.workers.celery_app worker --loglevel=info
-```
+For local interactive use copy `.env.example` to `.env`, replace every sample secret and set a unique `SECRET_KEY` generated with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Leave GitHub credentials unset for read-only demos. Configure one supported LLM provider and its model in `backend/app/config.py` via environment. Review the data policy before enabling any provider. Run `docker compose up --build postgres redis qdrant backend worker frontend` with the service names from `docker compose config --services`. Use localhost ports 5173 and 8000. Register a local account. The worker needs the analysis, workflows and embeddings queues. Keep API and worker configuration in sync. Use a private development network and avoid exposing the broker or Flower.
 
-### Frontend
-```bash
-cd frontend
-npm install
-npm run dev
-```
+## Request contract
 
----
+See `/docs` and `/openapi.json`. Log in by posting form fields username (email) and password to `/api/v1/auth/login`. Use the returned access token in the Authorization bearer header for HTTP and streaming. Query tokens and caller-supplied GitHub tokens are unsupported.
 
-## ⚙️ Configuration
+1. POST `/api/v1/repositories/` with `{"github_url":"https://github.com/OWNER/REPO"}`. Wait for analysis. Only the creating local user can select this repository. GitHub independently enforces remote access.
+2. POST `/api/v1/workflows/` with repository_id, task_description and workflow_type. Try analyze before full. Read the workflow, agent-runs and stream at `/api/v1/workflows/{id}` and its subpaths. The older projects and tasks APIs require the same bearer token and an explicit project. Unknown workflow types are rejected.
+3. Only full and bug_fix may reach WAITING_FOR_APPROVAL. Review the displayed codegen files, base SHA and AI verdict. POST `/api/v1/workflows/{id}/approve` with `{"approved":false,"revision":"<result.revision>"}` to reject. A mismatched or already consumed decision returns 409. Approval is a conditional database update. Local PR metadata decisions never authorize GitHub writes.
+4. `REQUIRE_EXECUTED_TESTS=true` is the default and prevents publication. There is no supported way to assert a passing test run. In explicitly authorized draft-only environments with no execution requirement the policy can instead allow reviewed drafts. Tests exercise this path only with mocks. The worker looks up a per-user fine-grained credential named `CODEPILOT_GITHUB_<uppercase UUID without hyphens>` at execution time. Limit access to the chosen repository, contents and pull requests. No global fallback. Review downstream CI before enabling drafts because a push may run repository workflows.
 
-Key `.env` variables:
+Source sampling is limited to three small files from the first 200 tree entries. This can miss relevant files or include sensitive code. Use only approved repositories and providers. Generated code is restricted to eight source or Markdown files and 16,000 bytes total. Create/modify only, ordinary file modes, no hidden paths. Refactoring suggestions, test drafts and docs are separate outputs. Model output and repository content are untrusted. The server enforces a fixed route and iteration budget. Optional embeddings can be skipped.
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `LLM_PROVIDER` | `openai` / `gemini` / `ollama` | `openai` |
-| `OPENAI_API_KEY` | OpenAI API key | — |
-| `GITHUB_TOKEN` | GitHub PAT for PR creation | — |
-| `QDRANT_URL` | Qdrant vector DB URL | `http://localhost:6333` |
-| `SECRET_KEY` | JWT signing key | — |
+## Operations
 
----
-
-## 🏛️ Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| **Frontend** | React 18, Vite, Zustand, Recharts |
-| **Backend** | FastAPI, Python 3.11, SQLAlchemy 2.0 |
-| **AI Orchestration** | LangGraph, LangChain |
-| **LLMs** | OpenAI GPT-4o / Google Gemini / Ollama |
-| **Vector DB** | Qdrant |
-| **Database** | PostgreSQL 16 |
-| **Cache/Queue** | Redis 7 |
-| **Background Jobs** | Celery 5 |
-| **Deployment** | Docker Compose |
-
----
-
-## 📁 Project Structure
-
-```
-CodePilot AI/
-├── frontend/                  # React + Vite frontend
-│   └── src/
-│       ├── components/        # Sidebar, AgentCard, StreamingLog, etc.
-│       ├── pages/             # Dashboard, Repositories, Workflows, etc.
-│       ├── services/api.js    # Axios API client
-│       └── stores/appStore.js # Zustand state
-│
-├── backend/
-│   └── app/
-│       ├── agents/            # 9 LangGraph agents + graph.py
-│       ├── models/            # SQLAlchemy ORM models
-│       ├── routers/           # FastAPI route handlers
-│       ├── services/          # LLM, Qdrant, GitHub services
-│       ├── workers/           # Celery tasks
-│       └── core/              # Auth, RBAC, Audit
-│
-├── docker-compose.yml
-├── .env.example
-└── README.md
-```
-
----
-
-## 🔒 Features
-
-- ✅ **JWT Authentication** + RBAC (Admin / Developer / Viewer)
-- ✅ **Human-in-the-Loop** — Approve/reject before PR creation
-- ✅ **Streaming Responses** — Server-Sent Events for live agent logs
-- ✅ **Persistent Workflows** — LangGraph checkpointing
-- ✅ **Audit Logs** — Full trail of all actions
-- ✅ **Semantic Search** — Ask questions about your codebase
-- ✅ **Multi-provider LLM** — OpenAI, Gemini, Ollama
-- ✅ **GitHub Integration** — Real PR creation via API
-
----
-
-## 📄 License
-
-MIT © 2025 CodePilot AI
+- `/health` reports process liveness. `/ready` checks DB and Redis with 503 on failure. `/api/health` provides diagnostics including optional Qdrant. These do not prove worker or model availability.
+- POST `/api/v1/github/webhook` requires a dedicated GITHUB_WEBHOOK_SECRET, HMAC-SHA256 over raw bytes, a delivery UUID and ping, push or pull_request. Limit 256 KiB. Receipt and audit share a transaction. Retry non-successful deliveries with the same ID. No workflow is enqueued.
+- The durable checkpoint is the proposal in the workflow row. It supports cross-process approval, not mid-node replay. After queue errors refresh before deciding again. For stranded RUNNING or APPROVED rows stop the affected worker and reconcile the deterministic codepilot/{workflow UUID} branch and PR first. Never replay uncertain external writes blindly. There is no distributed transaction with GitHub.
+- Before rollout drain legacy Celery messages and rotate any previously serialized credentials. Set a fresh signing key. The new github_deliveries table is created during DB initialization. Start fresh workflows for legacy rows lacking a revision. Roll back by stopping workers, disabling ingress, preserving DB snapshots and reverting the branch changes together. Keep unsafe legacy task routes inaccessible.

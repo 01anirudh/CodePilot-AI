@@ -1,13 +1,15 @@
 """
 Pydantic schemas for request/response models.
 """
-from pydantic import BaseModel, EmailStr, field_validator
+
+from pydantic import BaseModel, Field, EmailStr, field_validator
 from typing import Optional
 from datetime import datetime
 import uuid
 
 
 # ─── Auth ─────────────────────────────────────────────────────────────────────
+
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -49,6 +51,7 @@ class TokenResponse(BaseModel):
 
 # ─── Repository ───────────────────────────────────────────────────────────────
 
+
 class RepositoryCreate(BaseModel):
     github_url: str
     name: Optional[str] = None
@@ -76,9 +79,10 @@ class RepositoryResponse(BaseModel):
 
 # ─── Workflow ─────────────────────────────────────────────────────────────────
 
+
 class WorkflowCreate(BaseModel):
     repository_id: uuid.UUID
-    task_description: str
+    task_description: str = Field(min_length=1, max_length=4000)
     workflow_type: str = "full"
 
 
@@ -90,6 +94,25 @@ class WorkflowResponse(BaseModel):
     task_description: Optional[str]
     plan: Optional[dict]
     result: Optional[dict]
+
+    @field_validator("result")
+    @classmethod
+    def public_result(cls, value):
+        if value is not None:
+            return {
+                k: v
+                for k, v in value.items()
+                if k
+                not in {
+                    "github_token",
+                    "repo_data",
+                    "file_tree",
+                    "readme",
+                    "source_files",
+                }
+            }
+        return value
+
     celery_task_id: Optional[str]
     error_message: Optional[str]
     started_at: Optional[datetime]
@@ -100,6 +123,7 @@ class WorkflowResponse(BaseModel):
 
 
 # ─── AgentRun ─────────────────────────────────────────────────────────────────
+
 
 class AgentRunResponse(BaseModel):
     id: uuid.UUID
@@ -121,6 +145,7 @@ class AgentRunResponse(BaseModel):
 
 # ─── AuditLog ─────────────────────────────────────────────────────────────────
 
+
 class AuditLogResponse(BaseModel):
     id: uuid.UUID
     user_id: Optional[uuid.UUID]
@@ -136,8 +161,10 @@ class AuditLogResponse(BaseModel):
 
 # ─── PullRequest ──────────────────────────────────────────────────────────────
 
+
 class PRApproval(BaseModel):
-    approved: bool
+    approved: bool = Field(strict=True)
+    revision: Optional[str] = Field(None, pattern=r"^[0-9a-f]{64}$")
     comment: Optional[str] = None
 
 

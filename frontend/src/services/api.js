@@ -65,7 +65,7 @@ export const workflowApi = {
   create: (data) => api.post('/workflows/', data),
   get: (id) => api.get(`/workflows/${id}`),
   getAgentRuns: (id) => api.get(`/workflows/${id}/agent-runs`),
-  approve: (id, approved, comment) => api.post(`/workflows/${id}/approve`, { approved, comment }),
+  approve: (id, approved, comment, revision) => api.post(`/workflows/${id}/approve`, { approved, comment, revision }),
 }
 
 // ─── Agents ───────────────────────────────────────────────────────────────────
@@ -81,7 +81,7 @@ export const agentApi = {
 export const githubApi = {
   listPRs: (skip = 0, limit = 20) => api.get('/github/pull-requests', { params: { skip, limit } }),
   getPR: (id) => api.get(`/github/pull-requests/${id}`),
-  approvePR: (id, approved, comment) => api.post(`/github/pull-requests/${id}/approve`, { approved, comment }),
+  approvePR: (id, approved, comment, revision) => api.post(`/github/pull-requests/${id}/approve`, { approved, comment, revision }),
 }
 
 // ─── Audit Logs ───────────────────────────────────────────────────────────────
@@ -97,23 +97,8 @@ export const taskApi = {
   runAgent: (data) => api.post('/agents/run', data, { baseURL: API_ROOT }),
   getTask: (taskId) => api.get(`/tasks/${taskId}`, { baseURL: API_ROOT }),
   getTaskStatus: (taskId) => api.get(`/tasks/${taskId}/status`, { baseURL: API_ROOT }),
-  approveTask: (taskId, approved, comment) => api.post(`/tasks/${taskId}/approve`, { approved, comment }, { baseURL: API_ROOT }),
+  approveTask: (taskId, approved, comment, revision) => api.post(`/tasks/${taskId}/approve`, { approved, comment, revision }, { baseURL: API_ROOT }),
   health: () => api.get('/health', { baseURL: API_ROOT }),
-}
-
-
-// ─── SSE Stream ───────────────────────────────────────────────────────────────
-export const streamWorkflow = (workflowId, onMessage, onDone) => {
-  const token = localStorage.getItem('codepilot_token')
-  const url = `${BASE_URL}/workflows/${workflowId}/stream`
-  const es = new EventSource(`${url}?token=${token}`)
-  es.onmessage = (e) => {
-    const data = JSON.parse(e.data)
-    onMessage(data)
-    if (data.done) { es.close(); onDone?.() }
-  }
-  es.onerror = () => { es.close(); onDone?.() }
-  return () => es.close()
 }
 
 export default api

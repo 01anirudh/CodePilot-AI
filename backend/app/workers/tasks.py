@@ -1,377 +1,289 @@
-"""
-Celery background tasks for the CodePilot AI platform.
-"""
+"""Database claims are the authority. Broker messages carry only object IDs."""
+
+import os
 import asyncio
+import logging
+import re
 from datetime import datetime
-from typing import Optional
+from uuid import UUID
+
+from sqlalchemy import select, update
+
+from app import database
+from app.agents.release_policy import revision
+from app.config import settings
+from app.models import (
+    AgentRun,
+    AgentStatus,
+    AgentType,
+    Repository,
+    RepositoryStatus,
+    Workflow,
+    WorkflowStatus as Status,
+    User,
+    PullRequest,
+)
+from app.services.github_service import GitHubService
 from app.workers.celery_app import celery_app
+
+logger = logging.getLogger(__name__)
 
 
 def run_async(coro):
-    """Run an async coroutine in a sync Celery task."""
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
-
-
-@celery_app.task(
-    bind=True,
-    name="app.workers.tasks.analyze_repository",
-    max_retries=3,
-    default_retry_delay=30,
-)
-def analyze_repository(
-    self,
-    repository_id: str,
-    github_url: str,
-    github_token: Optional[str] = None,
-):
-    """
-    Celery task: analyze a GitHub repository.
-    Updates DB with analysis result and triggers embedding generation.
-    """
-    async def _run():
-        from app.database import AsyncSessionLocal
-        from app.models import Repository, RepositoryStatus
-        from app.services.github_service import GitHubService
-        from app.agents.analyzer import run_analyzer_agent
-        import re
-
-        # Parse owner/repo from URL
-        match = re.search(r"github\.com/([^/]+)/([^/]+?)(?:\.git)?$", github_url)
-        if not match:
-            raise ValueError(f"Invalid GitHub URL: {github_url}")
-        owner, repo = match.group(1), match.group(2)
-
-        async with AsyncSessionLocal() as db:
-            try:
-                # Update status to analyzing
-                from sqlalchemy import select
-                result = await db.execute(select(Repository).where(Repository.id == repository_id))
-                repository = result.scalar_one_or_none()
-                if not repository:
-                    return {"error": "Repository not found"}
-
-                repository.status = RepositoryStatus.ANALYZING
-                await db.commit()
-
-                gh = GitHubService(token=github_token)
-                repo_data = await gh.get_repository(owner, repo)
-                tree_data = await gh.get_tree(owner, repo)
-
-                readme = ""
-                try:
-                    readme = await gh.get_file_content(owner, repo, "README.md")
-                except Exception:
-                    pass
-
-                analysis = await run_analyzer_agent(
-                    repo_data=repo_data,
-                    tree=tree_data.get("tree", []),
-                    readme=readme,
-                )
-
-                repository.status = RepositoryStatus.ANALYZED
-                repository.analysis_result = analysis
-                repository.folder_structure = {"tree": tree_data.get("tree", [])[:100]}
-                repository.language = analysis.get("language")
-                repository.framework = analysis.get("framework")
-                await db.commit()
-
-                return {
-                    "status": "completed",
-                    "repository_id": repository_id,
-                    "analysis": analysis,
-                }
-
-            except Exception as e:
-                from sqlalchemy import select
-                result = await db.execute(select(Repository).where(Repository.id == repository_id))
-                repository = result.scalar_one_or_none()
-                if repository:
-                    repository.status = RepositoryStatus.ERROR
-                    await db.commit()
-                raise
-            finally:
-                from app.database import engine
-                if getattr(engine, 'name', '') == 'postgresql':
-                    await engine.dispose()
-
-    return run_async(_run())
-
-
-@celery_app.task(
-    bind=True,
-    name="app.workers.tasks.run_workflow",
-    max_retries=2,
-    default_retry_delay=60,
-    time_limit=600,  # 10 minutes max
-)
-def run_workflow(
-    self,
-    workflow_id: str,
-    repository_id: str,
-    task_description: str,
-    workflow_type: str = "full",
-    github_token: Optional[str] = None,
-):
-    """
-    Celery task: run the full multi-agent LangGraph workflow.
-    """
-    async def _run():
+    async def execute():
         try:
-            from app.database import AsyncSessionLocal
-            from app.models import Workflow, WorkflowStatus, AgentRun, AgentType, AgentStatus, Repository
-            from app.agents.graph import workflow_graph
-            from sqlalchemy import select
-            import uuid
-
-            async with AsyncSessionLocal() as db:
-                # Get workflow
-                wf_result = await db.execute(select(Workflow).where(Workflow.id == workflow_id))
-                workflow = wf_result.scalar_one_or_none()
-                if not workflow:
-                    return {"error": "Workflow not found"}
-
-                # Get repo
-                repo_result = await db.execute(select(Repository).where(Repository.id == repository_id))
-                repository = repo_result.scalar_one_or_none()
-
-                owner, repo_name = "", ""
-                if repository and repository.github_url:
-                    import re
-                    m = re.search(r"github\.com/([^/]+)/([^/]+?)(?:\.git)?$", repository.github_url)
-                    if m:
-                        owner, repo_name = m.group(1), m.group(2)
-
-                workflow.status = WorkflowStatus.RUNNING
-                workflow.started_at = datetime.utcnow()
-                await db.commit()
-
-                initial_state = {
-                    "workflow_id": workflow_id,
-                    "repository_id": repository_id,
-                    "task_description": task_description,
-                    "workflow_type": workflow_type,
-                    "owner": owner,
-                    "repo": repo_name,
-                    "github_token": github_token,
-                    "repo_data": repository.analysis_result or {},
-                    "file_tree": (repository.folder_structure or {}).get("tree", []),
-                    "readme": "",
-                    "analysis_result": repository.analysis_result or {},
-                    "knowledge_result": {},
-                    "plan": {},
-                    "codegen_result": {},
-                    "refactor_result": {},
-                    "testing_result": {},
-                    "review_result": {},
-                    "docs_result": {},
-                    "github_result": {},
-                    "current_agent": "analyzer",
-                    "completed_steps": [],
-                    "errors": [],
-                    "human_approved": False,
-                    "status": "running",
-                    "logs": [],
-                }
-
-                config = {"configurable": {"thread_id": workflow_id}}
-
-                node_status_map = {
-                    "analyzer": WorkflowStatus.ANALYZING,
-                    "planner": WorkflowStatus.PLANNING,
-                    "codegen": WorkflowStatus.CODING,
-                    "refactor": WorkflowStatus.CODING,
-                    "testing": WorkflowStatus.TESTING,
-                    "reviewer": WorkflowStatus.REVIEWING,
-                    "docs": WorkflowStatus.REVIEWING,
-                    "human_approval": WorkflowStatus.WAITING_FOR_APPROVAL,
-                }
-
-                # Run graph until human approval interrupt
-                final_state = initial_state
-                workflow.current_agent = "analyzer"
-                workflow.status = WorkflowStatus.ANALYZING
-                await db.commit()
-
-                async for event in workflow_graph.astream(initial_state, config=config):
-                    for node_name, node_output in event.items():
-                        final_state = {**final_state, **(node_output if isinstance(node_output, dict) else {})}
-
-                        workflow.current_agent = node_name
-                        workflow.iteration = (workflow.iteration or 0) + 1
-
-                        if node_name in node_status_map:
-                            workflow.status = node_status_map[node_name]
-
-                        # Update plan if available
-                        if "plan" in final_state and final_state["plan"]:
-                            workflow.plan = final_state["plan"]
-
-                        # Update files_changed if codegen ran
-                        if "codegen_result" in final_state and isinstance(final_state["codegen_result"], dict):
-                            files = final_state["codegen_result"].get("files", [])
-                            if files:
-                                workflow.files_changed = files
-
-                        # Update errors
-                        if "errors" in final_state and final_state["errors"]:
-                            workflow.errors = final_state["errors"]
-
-                        # Update messages/logs
-                        if "logs" in final_state and final_state["logs"]:
-                            workflow.messages = final_state["logs"]
-
-                        # Update tool results
-                        new_tools = list(workflow.tool_results or [])
-                        new_tools.append({
-                            "agent": node_name,
-                            "timestamp": datetime.utcnow().isoformat(),
-                            "status": "completed" if not final_state.get("errors") else "warning"
-                        })
-                        workflow.tool_results = new_tools
-
-                        # Create agent run record
-                        agent_type_map = {
-                            "analyzer": AgentType.ANALYZER,
-                            "knowledge": AgentType.KNOWLEDGE,
-                            "planner": AgentType.PLANNER,
-                            "codegen": AgentType.CODEGEN,
-                            "refactor": AgentType.REFACTOR,
-                            "testing": AgentType.TESTING,
-                            "reviewer": AgentType.REVIEWER,
-                            "docs": AgentType.DOCS,
-                            "github": AgentType.GITHUB,
-                        }
-                        if node_name in agent_type_map:
-                            agent_run = AgentRun(
-                                id=uuid.uuid4(),
-                                workflow_id=uuid.UUID(workflow_id),
-                                agent_type=agent_type_map[node_name],
-                                status=AgentStatus.COMPLETED,
-                                output_data=node_output if isinstance(node_output, dict) else {},
-                                started_at=datetime.utcnow(),
-                                completed_at=datetime.utcnow(),
-                            )
-                            db.add(agent_run)
-
-                        await db.commit()
-
-                # Get the FULL accumulated state from the checkpointer
-                state_snapshot = workflow_graph.get_state(config)
-                full_state = state_snapshot.values if (state_snapshot and state_snapshot.values) else final_state
-
-                # Check if paused for human approval
-                if (state_snapshot and state_snapshot.next and "human_approval" in state_snapshot.next) or \
-                   full_state.get("status") == "awaiting_approval" or \
-                   (final_state.get("completed_steps") and "docs" in final_state.get("completed_steps") and not final_state.get("human_approved")):
-                    workflow.status = WorkflowStatus.WAITING_FOR_APPROVAL
-                    workflow.current_agent = "human_approval"
-                    full_state["status"] = "awaiting_approval"
-                else:
-                    has_errors = isinstance(full_state, dict) and bool(full_state.get("errors"))
-                    workflow.status = WorkflowStatus.FAILED if has_errors else WorkflowStatus.COMPLETED
-                    workflow.current_agent = "completed"
-                    workflow.completed_at = datetime.utcnow()
-
-                if not isinstance(full_state, dict):
-                    full_state = {}
-
-                workflow.result = full_state
-                if "plan" in full_state and full_state["plan"]:
-                    workflow.plan = full_state["plan"]
-                await db.commit()
-
-                return {
-                    "status": workflow.status.value,
-                    "workflow_id": workflow_id,
-                    "result": full_state,
-                }
+            return await coro
         finally:
-            from app.database import engine
-            if getattr(engine, 'name', '') == 'postgresql':
-                await engine.dispose()
+            if database.engine.name == "postgresql":
+                await database.engine.dispose()
 
-    return run_async(_run())
+    return asyncio.run(execute())
 
 
-@celery_app.task(
-    name="app.workers.tasks.resume_workflow",
-    bind=True,
-    max_retries=1,
-)
-def resume_workflow(self, workflow_id: str):
-    """Celery task: resume a paused workflow after human approval."""
-    async def _run():
-        from app.database import AsyncSessionLocal
-        from app.models import Workflow, WorkflowStatus, AgentRun, AgentType, AgentStatus
-        from app.agents.graph import workflow_graph
-        from sqlalchemy import select
-        import uuid
-        from datetime import datetime
+async def _repository(db, repo_id, owner_id=None):
+    query = (
+        select(Repository, User)
+        .join(User, Repository.owner_id == User.id)
+        .where(Repository.id == repo_id, User.is_active.is_(True))
+    )
+    if owner_id is not None:
+        query = query.where(User.id == owner_id)
+    repo, user = (await db.execute(query)).one()
+    if not re.fullmatch(
+        r"[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*", repo.full_name or ""
+    ):
+        raise ValueError("Invalid repository")
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", repo.default_branch or ""):
+        raise ValueError("Invalid branch")
+    # A per-user secret mount is optional. Never fall back to a global admin token.
+    return repo, os.environ.get(f"CODEPILOT_GITHUB_{user.id.hex.upper()}")
 
-        async with AsyncSessionLocal() as db:
-            result = await db.execute(
-                select(Workflow).where(Workflow.id == uuid.UUID(workflow_id))
-            )
-            workflow = result.scalar_one_or_none()
-            if not workflow:
-                return {"error": "Workflow not found"}
 
-            workflow.status = WorkflowStatus.CODING
-            workflow.current_agent = "github"
-            await db.commit()
-
-            config = {"configurable": {"thread_id": workflow_id}}
-
-            # Restore state into the checkpointer if needed
-            current_state = workflow.result or {}
-            current_state["human_approved"] = True
+@celery_app.task(time_limit=300)
+def analyze_repository(repository_id):
+    async def analyze():
+        async with database.AsyncSessionLocal() as db:
+            rid = UUID(repository_id)
             try:
-                workflow_graph.update_state(config, {"human_approved": True})
+                from app.agents.analyzer import run_analyzer_agent
+
+                repo, token = await _repository(db, rid)
+                owner, name = repo.full_name.split("/")
+                await db.commit()
+                gh = GitHubService(token)
+                metadata = await gh.get_repository(owner, name)
+                repo.default_branch = metadata["default_branch"]
+                tree = (await gh.get_tree(owner, name))["tree"][:100]
+                try:
+                    readme = (await gh.get_file_content(owner, name, "README.md"))[
+                        :8000
+                    ]
+                except Exception:
+                    readme = ""
+                analysis = await run_analyzer_agent(
+                    repo_data=metadata, tree=tree, readme=readme
+                )
+                repo.status = RepositoryStatus.ANALYZED
+                repo.folder_structure = {"tree": tree}
+                repo.analysis_result = analysis
+                repo.language, repo.framework = (
+                    analysis.get("language"),
+                    analysis.get("framework"),
+                )
+                await db.commit()
             except Exception:
-                pass
+                await db.rollback()
+                await db.execute(
+                    update(Repository)
+                    .where(Repository.id == rid)
+                    .values(status=RepositoryStatus.ERROR)
+                )
+                await db.commit()
+                raise RuntimeError("Repository analysis failed") from None
 
-            final_state = current_state
-            async for event in workflow_graph.astream(None, config=config):
-                for node_name, node_output in event.items():
-                    final_state = {**final_state, **(node_output if isinstance(node_output, dict) else {})}
-                    workflow.current_agent = node_name
-                    workflow.iteration = (workflow.iteration or 0) + 1
+    return run_async(analyze())
 
-                    if node_name == "github":
-                        agent_run = AgentRun(
-                            id=uuid.uuid4(),
-                            workflow_id=uuid.UUID(workflow_id),
-                            agent_type=AgentType.GITHUB,
-                            status=AgentStatus.COMPLETED,
-                            output_data=node_output if isinstance(node_output, dict) else {},
-                            started_at=datetime.utcnow(),
-                            completed_at=datetime.utcnow(),
-                        )
-                        db.add(agent_run)
 
-                    await db.commit()
+async def _prepare(wf, repo, token):
+    owner, name = repo.full_name.split("/")
+    gh = GitHubService(token)
+    sha = await gh.get_default_branch_sha(owner, name, repo.default_branch)
+    tree = (await gh.get_tree(owner, name, sha))["tree"][:200]
+    files = []
+    for item in tree:
+        path = item["path"]
+        if (
+            item.get("mode") == "100644"
+            and 0 < item.get("size", 0) <= 4000
+            and re.fullmatch(
+                r"(?:[\w-]+/)*[\w-]+\.(?:py|java|go|ts|js|tsx|jsx|rs)", path
+            )
+            and not re.search(r"secret|credential|config|private", path, re.I)
+        ):
+            files.append(
+                {
+                    "path": path,
+                    "content": (await gh.get_file_content(owner, name, path, sha))[
+                        :4000
+                    ],
+                }
+            )
+            if len(files) == 3:
+                break
+    if not files and wf.type.value in ("code_review", "refactor", "generate_tests"):
+        raise ValueError("No source sample available")
+    return {
+        "workflow_id": str(wf.id),
+        "repository_id": str(repo.id),
+        "workflow_type": wf.type.value,
+        "task_description": wf.task_description,
+        "owner": owner,
+        "repo": name,
+        "base_sha": sha,
+        "base_branch": repo.default_branch,
+        "file_tree": tree,
+        "repo_data": {"name": name, "language": repo.language or ""},
+        "readme": "",
+        "source_files": files,
+        "completed_steps": [],
+        "errors": [],
+        "logs": [],
+        "human_approved": False,
+    }
 
-            state_snapshot = workflow_graph.get_state(config)
-            full_state = state_snapshot.values if (state_snapshot and state_snapshot.values) else final_state
 
-            has_errors = isinstance(full_state, dict) and bool(full_state.get("errors"))
-            workflow.status = WorkflowStatus.FAILED if has_errors else WorkflowStatus.COMPLETED
-            workflow.current_agent = "completed"
-            workflow.completed_at = datetime.utcnow()
-            workflow.result = full_state if isinstance(full_state, dict) else {}
+async def _generate(db, wf, repo, token):
+    from app.agents.graph import workflow_graph
+
+    initial = await _prepare(wf, repo, token)
+    previous = 0
+    async for state in workflow_graph.astream(initial, stream_mode="values"):
+        if len(state["completed_steps"]) <= previous:
+            continue
+        previous += 1
+        agent = state["completed_steps"][-1]
+        wf.iteration = previous
+        wf.current_agent = agent
+        wf.messages = list(state["logs"])
+        wf.result = {"logs": wf.messages}
+        db.add(
+            AgentRun(
+                workflow_id=wf.id,
+                agent_type=AgentType(agent),
+                status=AgentStatus.FAILED
+                if state["errors"]
+                else (
+                    AgentStatus.SKIPPED
+                    if state["logs"][-1]["status"] == "skipped"
+                    else AgentStatus.COMPLETED
+                ),
+                iteration=previous,
+                completed_at=datetime.utcnow(),
+            )
+        )
+        await db.commit()
+    wf.plan = state.get("plan")
+    wf.files_changed = (state.get("codegen_result") or {}).get("files", [])
+    wf.errors = state["errors"]
+    result = {
+        k: v
+        for k, v in state.items()
+        if k not in ("repo_data", "readme", "file_tree", "source_files")
+    }
+    if state["status"] == "awaiting_approval" and not wf.errors:
+        result["revision"] = revision(result)
+        result["execution_required"] = settings.REQUIRE_EXECUTED_TESTS
+        wf.status = Status.WAITING_FOR_APPROVAL
+        wf.current_agent = "human_approval"
+    else:
+        wf.status = (
+            Status.COMPLETED
+            if state["status"] == "completed" and not wf.errors
+            else Status.FAILED
+        )
+        wf.completed_at = datetime.utcnow()
+        wf.current_agent = wf.status.value.lower()
+    wf.result = result
+
+
+async def process(workflow_id, resume=False):
+    from app.agents.github_agent import run_github_agent
+
+    wid = UUID(workflow_id)
+    expected = Status.APPROVED if resume else Status.QUEUED
+    async with database.AsyncSessionLocal() as db:
+        claimed = await db.execute(
+            update(Workflow)
+            .where(Workflow.id == wid, Workflow.status == expected)
+            .values(
+                status=Status.RUNNING,
+                current_agent="github" if resume else "supervisor",
+            )
+        )
+        await db.commit()
+        if claimed.rowcount != 1:
+            return {"status": "ignored"}
+        try:
+            wf = await db.get(Workflow, wid)
+            repo, token = await _repository(db, wf.repository_id, wf.created_by)
+            wf.started_at = wf.started_at or datetime.utcnow()
             await db.commit()
+            async with asyncio.timeout(settings.AGENT_TIMEOUT_SECONDS):
+                if resume:
+                    pr = await run_github_agent(wf, repo, token)
+                    wf.result = {
+                        **wf.result,
+                        "github_result": pr,
+                        "status": "completed",
+                    }
+                    wf.status = Status.COMPLETED
+                    wf.completed_at = datetime.utcnow()
+                    wf.current_agent = "completed"
+                    db.add(
+                        PullRequest(
+                            workflow_id=wid,
+                            repository_id=repo.id,
+                            title=pr["pr_title"],
+                            branch_name=pr["branch_name"],
+                            base_branch=repo.default_branch,
+                            github_pr_number=pr["pr_number"],
+                            github_pr_url=pr["pr_url"],
+                            approved_by_id=wf.created_by,
+                        )
+                    )
+                else:
+                    await _generate(db, wf, repo, token)
+            await db.commit()
+            return {"status": wf.status.value}
+        except Exception as exc:
+            await db.rollback()
+            logger.error(
+                "workflow_failed workflow=%s stage=%s kind=%s",
+                wid,
+                expected.name,
+                type(exc).__name__,
+            )
+            await db.execute(
+                update(Workflow)
+                .where(Workflow.id == wid, Workflow.status == Status.RUNNING)
+                .values(
+                    status=Status.FAILED,
+                    error_message="Worker failed. Check provider and repository configuration.",
+                    completed_at=datetime.utcnow(),
+                )
+            )
+            await db.commit()
+            raise RuntimeError("Workflow failed") from None
 
-            return {"status": workflow.status.value, "workflow_id": workflow_id}
 
-    return run_async(_run())
+@celery_app.task(time_limit=600)
+def run_workflow(workflow_id):
+    return run_async(process(workflow_id))
 
 
+@celery_app.task(time_limit=600)
+def resume_workflow(workflow_id):
+    return run_async(process(workflow_id, resume=True))
 
 
 @celery_app.task(
@@ -381,8 +293,10 @@ def resume_workflow(self, workflow_id: str):
 )
 def generate_embeddings(self, repository_id: str, files: list[dict]):
     """Celery task: generate and store code embeddings in Qdrant."""
+
     async def _run():
         from app.agents.knowledge import run_knowledge_agent
+
         try:
             result = await run_knowledge_agent(
                 repository_id=repository_id,
@@ -391,7 +305,8 @@ def generate_embeddings(self, repository_id: str, files: list[dict]):
             return result
         finally:
             from app.database import engine
-            if getattr(engine, 'name', '') == 'postgresql':
+
+            if getattr(engine, "name", "") == "postgresql":
                 await engine.dispose()
 
     return run_async(_run())
