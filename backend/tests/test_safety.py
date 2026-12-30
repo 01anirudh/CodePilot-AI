@@ -253,3 +253,111 @@ async def test_analysis_terminates_without_approval(monkeypatch):
         }
     )
     assert state["status"] == "completed" and state["completed_steps"] == ["analyzer"]
+
+
+def test_role_downgrade_blocks_decisions(proposal):
+    from app.models import User, UserRole
+
+    client, wid, url, body = proposal
+    uid = UUID(client.get("/api/v1/auth/me").json()["id"])
+
+    async def downgrade():
+        async with TestingSessionLocal.begin() as db:
+            user = await db.get(User, uid)
+            user.role = UserRole.VIEWER
+
+    asyncio.run(downgrade())
+    assert client.post(url, json={**body, "approved": False}).status_code == 403
+    assert (
+        client.post(
+            "/api/projects", json={"github_url": "https://github.com/demo/other"}
+        ).status_code
+        == 403
+    )
+    tasks.resume_workflow.delay.assert_not_called()
+
+
+def test_mutated_proposal_cannot_be_approved(proposal, monkeypatch):
+    client, wid, url, body = proposal
+    monkeypatch.setattr(settings, "REQUIRE_EXECUTED_TESTS", False)
+
+    async def mutate():
+        async with TestingSessionLocal.begin() as db:
+            wf = await db.get(Workflow, UUID(wid))
+            wf.result = {
+                **wf.result,
+                "codegen_result": {
+                    "files": [
+                        {
+                            "action": "create",
+                            "path": "other.py",
+                            "content": "# different",
+                        }
+                    ]
+                },
+            }
+
+    asyncio.run(mutate())
+    assert client.post(url, json=body).status_code == 409
+    tasks.resume_workflow.delay.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_github_commit_uses_exact_base_and_content(monkeypatch):
+    import httpx, json
+    from app.services.github_service import GitHubService
+
+    requests = []
+
+    def fixture(request):
+        body = json.loads(request.content) if request.content else {}
+        requests.append((request.url.path, body))
+        return httpx.Response(
+            200,
+            json=[
+                {"tree": {"sha": "base-tree"}},
+                {"tree": [], "truncated": False},
+                {"sha": "changed-tree"},
+                {"sha": "commit-id"},
+                {"number": 1},
+            ][len(requests) - 1],
+        )
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(fixture), **kw),
+    )
+    gh = GitHubService("fixture")
+    files = [{"path": "app.py", "action": "create", "content": "# reviewed"}]
+    assert await gh.create_commit("demo", "project", "base-sha", files) == "commit-id"
+    assert requests[2][1] == {
+        "base_tree": "base-tree",
+        "tree": [
+            {
+                "path": "app.py",
+                "content": "# reviewed",
+                "type": "blob",
+                "mode": "100644",
+            }
+        ],
+    }
+    assert requests[3][1]["parents"] == ["base-sha"]
+    await gh.create_pull_request("demo", "project", "title", "body", "feature")
+    assert requests[4][1]["draft"] is True
+
+
+def test_changed_base_cannot_publish(proposal, monkeypatch):
+    client, wid, url, body = proposal
+    monkeypatch.setattr(settings, "REQUIRE_EXECUTED_TESTS", False)
+    assert client.post(url, json=body).status_code == 200
+    uid = UUID(client.get("/api/v1/auth/me").json()["id"])
+    monkeypatch.setenv("CODEPILOT_GITHUB_" + uid.hex.upper(), "mock-only")
+    gh = AsyncMock()
+    gh.get_default_branch_sha.return_value = "f" * 40
+    monkeypatch.setattr("app.agents.github_agent.GitHubService", lambda token: gh)
+    with pytest.raises(RuntimeError, match="Workflow failed"):
+        tasks.resume_workflow.run(wid)
+    gh.create_commit.assert_not_called()
+    assert client.get(f"/api/tasks/{wid}/status").json()["status"] == "FAILED"

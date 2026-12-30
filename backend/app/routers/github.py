@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Header
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.rbac import check_permission
 from app.database import get_db
 from app.models import PullRequest, PRStatus
 from app.schemas.auth import PullRequestResponse, PRApproval
@@ -72,7 +73,10 @@ async def approve_pull_request(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    result = await db.execute(owned(current_user.id).where(PullRequest.id == pr_id))
+    check_permission(current_user.role, "workflows:approve")
+    result = await db.execute(
+        owned(current_user.id).where(PullRequest.id == pr_id).with_for_update()
+    )
     pr = result.scalar_one_or_none()
     if not pr:
         raise HTTPException(status_code=404, detail="Pull request not found")

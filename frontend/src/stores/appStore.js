@@ -25,7 +25,7 @@ const useAppStore = create(
 
       logout: () => {
         localStorage.removeItem('codepilot_token')
-        set({ user: null, token: null, isAuthenticated: false })
+        set({ user: null, token: null, isAuthenticated: false, repositories: [], workflows: [], activeWorkflow: null, workflowLogs: [] })
       },
 
       fetchMe: async () => {

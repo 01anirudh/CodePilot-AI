@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import select, update
 
+from app.core.rbac import check_permission
 from app import database
 from app.agents.release_policy import revision
 from app.config import settings
@@ -40,7 +41,7 @@ def run_async(coro):
     return asyncio.run(execute())
 
 
-async def _repository(db, repo_id, owner_id=None):
+async def _repository(db, repo_id, owner_id=None, *, resume=False):
     query = (
         select(Repository, User)
         .join(User, Repository.owner_id == User.id)
@@ -49,6 +50,9 @@ async def _repository(db, repo_id, owner_id=None):
     if owner_id is not None:
         query = query.where(User.id == owner_id)
     repo, user = (await db.execute(query)).one()
+    check_permission(user.role, "workflows:write" if owner_id else "repositories:write")
+    if resume:
+        check_permission(user.role, "workflows:approve")
     if not re.fullmatch(
         r"[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*", repo.full_name or ""
     ):
@@ -225,7 +229,9 @@ async def process(workflow_id, resume=False):
             return {"status": "ignored"}
         try:
             wf = await db.get(Workflow, wid)
-            repo, token = await _repository(db, wf.repository_id, wf.created_by)
+            repo, token = await _repository(
+                db, wf.repository_id, wf.created_by, resume=resume
+            )
             wf.started_at = wf.started_at or datetime.utcnow()
             await db.commit()
             async with asyncio.timeout(settings.AGENT_TIMEOUT_SECONDS):

@@ -12,7 +12,7 @@ const STATUS_CONFIG = {
 }
 
 export default function Repositories() {
-  const { repositories, reposLoading, fetchRepositories, addRepository, removeRepository } = useAppStore()
+  const { user, repositories, reposLoading, fetchRepositories, addRepository, removeRepository } = useAppStore()
   const [showAdd, setShowAdd] = useState(false)
   const [form, setForm] = useState({ github_url: '', name: '', description: '' })
   const [adding, setAdding] = useState(false)
@@ -137,7 +137,7 @@ export default function Repositories() {
       ) : (
         <div className="repos-grid grid-3">
           {filtered.map(repo => (
-            <RepoCard key={repo.id} repo={repo} onDelete={() => removeRepository(repo.id)} />
+            <RepoCard key={repo.id} repo={repo} onDelete={user?.role === 'admin' ? () => removeRepository(repo.id) : null} />
           ))}
         </div>
       )}
@@ -146,7 +146,7 @@ export default function Repositories() {
 }
 
 function RepoCard({ repo, onDelete }) {
-  const sc = STATUS_CONFIG[repo.status] || STATUS_CONFIG.pending
+  const sc = STATUS_CONFIG[repo.status?.toLowerCase()] || STATUS_CONFIG.pending
 
   return (
     <div className="card repo-card">
@@ -188,9 +188,9 @@ function RepoCard({ repo, onDelete }) {
             <ExternalLink size={14} /> GitHub
           </a>
         )}
-        <button className="btn btn-danger btn-sm btn-icon" onClick={onDelete} title="Delete">
+        {onDelete && <button className="btn btn-danger btn-sm btn-icon" onClick={onDelete} title="Delete">
           <Trash2 size={14} />
-        </button>
+        </button>}
       </div>
     </div>
   )

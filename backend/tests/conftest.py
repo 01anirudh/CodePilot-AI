@@ -51,6 +51,8 @@ async def _create_tables():
 async def _drop_tables():
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    # aiosqlite retains a worker thread while the pooled connection is open.
+    await test_engine.dispose()
 
 
 async def override_get_db():

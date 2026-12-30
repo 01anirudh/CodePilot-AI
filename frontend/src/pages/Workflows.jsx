@@ -27,6 +27,7 @@ const STATUS_CONFIG = {
   reviewing:            { icon: <Clock size={16} />, cls: 'badge-info',     label: 'Reviewing' },
   waiting_for_approval: { icon: <Clock size={16} />, cls: 'badge-warning',  label: 'Waiting for Approval' },
   awaiting_approval:    { icon: <Clock size={16} />, cls: 'badge-warning',  label: 'Awaiting Approval' },
+  approved:             { icon: <Clock size={16} />, cls: 'badge-info', label: 'Approved for draft' },
   completed:            { icon: <CheckCircle2 size={16} />, cls: 'badge-success', label: 'Completed' },
   failed:               { icon: <XCircle size={16} />, cls: 'badge-error',  label: 'Failed' },
   rejected:             { icon: <XCircle size={16} />, cls: 'badge-error',  label: 'Rejected' },
@@ -253,16 +254,16 @@ function WorkflowCard({ workflow, expanded, onToggle, onApprove }) {
     }
   }, [expanded, workflow.id, statusKey])
 
-  let currentAgent = ''
+  let currentAgent = workflow.current_agent || ''
   let thinking = ''
   let completedSteps = result.completed_steps ? [...result.completed_steps] : []
   
   const lastSupervisorLog = [...liveLogs].reverse().find(l => l.agent === 'supervisor' && l.status === 'routed')
   if (lastSupervisorLog) {
-      const match = lastSupervisorLog.message.match(/Routing to (\w+): (.*)/)
+      const match = lastSupervisorLog.message.match(/Routing to (\w+)(?:: (.*))?/)
       if (match) {
           currentAgent = match[1]
-          thinking = match[2]
+          thinking = match[2] || ''
       }
   }
 

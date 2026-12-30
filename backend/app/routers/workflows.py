@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 
+from app.core.rbac import check_permission
 from app.database import get_db
 from app.models import Workflow, WorkflowStatus, WorkflowType, AgentRun, Repository
 from app.schemas.auth import (
@@ -49,6 +50,7 @@ async def create_workflow(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_permission(current_user.role, "workflows:write")
     # Validate repository access
     repo_result = await db.execute(
         select(Repository).where(
@@ -216,6 +218,7 @@ async def approve_workflow(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_permission(current_user.role, "workflows:approve")
     from app.agents.release_policy import check_proposal, release_blocker
     from app.workers.tasks import resume_workflow
     from app.config import settings

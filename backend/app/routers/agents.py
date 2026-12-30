@@ -29,7 +29,7 @@ AGENT_METADATA = {
     },
     "knowledge": {
         "name": "Knowledge Agent",
-        "description": "Generates embeddings for code, comments, docs, and commits. Stores them in Qdrant for semantic search.",
+        "description": "Generates embeddings for sampled source files. Stores them in Qdrant for semantic search.",
         "capabilities": [
             "Code chunking",
             "Semantic embeddings",
@@ -41,7 +41,7 @@ AGENT_METADATA = {
     },
     "planner": {
         "name": "Planner Agent",
-        "description": "Receives a task, breaks it into sub-tasks, and assigns them to specific agents in an optimal order.",
+        "description": "Proposes a plan within a fixed workflow.",
         "capabilities": [
             "Task decomposition",
             "Agent orchestration",
@@ -53,7 +53,7 @@ AGENT_METADATA = {
     },
     "codegen": {
         "name": "Code Generation Agent",
-        "description": "Generates production-quality code: classes, methods, APIs, SQL queries, and components.",
+        "description": "Proposes code changes including classes, methods, APIs, SQL queries, and components.",
         "capabilities": [
             "Function generation",
             "API endpoints",
@@ -77,7 +77,7 @@ AGENT_METADATA = {
     },
     "testing": {
         "name": "Testing Agent",
-        "description": "Automatically creates unit tests, integration tests, mock objects, and edge case coverage.",
+        "description": "Drafts test files without executing them.",
         "capabilities": [
             "Unit tests",
             "Integration tests",
@@ -113,12 +113,12 @@ AGENT_METADATA = {
     },
     "github": {
         "name": "GitHub Agent",
-        "description": "Creates branches, commits code, and opens pull requests with rich descriptions.",
+        "description": "Creates a draft pull request if all publication checks pass.",
         "capabilities": [
             "Branch creation",
             "Code commits",
             "PR generation",
-            "CI/CD triggering",
+            "Base revision check",
         ],
         "icon": "🐙",
         "color": "#f97316",

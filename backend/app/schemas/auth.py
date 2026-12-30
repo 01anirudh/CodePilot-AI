@@ -87,6 +87,8 @@ class WorkflowCreate(BaseModel):
 
 
 class WorkflowResponse(BaseModel):
+    current_agent: Optional[str]
+    iteration: Optional[int]
     id: uuid.UUID
     repository_id: uuid.UUID
     type: str

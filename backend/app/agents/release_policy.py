@@ -80,6 +80,8 @@ def revision(state):
             "errors",
         )
     }
+    for key in ("plan", "refactor_result", "docs_result"):
+        proposal[key] = state.get(key)
     return hashlib.sha256(
         json.dumps(
             proposal, sort_keys=True, separators=(",", ":"), allow_nan=False

@@ -1,26 +1,12 @@
-import { useEffect, useState } from 'react'
-import AgentCard from '../components/AgentCard'
-import useAppStore from '../stores/appStore'
 import './Agents.css'
 
 export default function Agents() {
-  const { agents, agentsLoading, fetchAgents } = useAppStore()
-  const [selected, setSelected] = useState(null)
-
-  useEffect(() => { fetchAgents() }, [])
-
   return (
     <div className="agents-page animate-fade-up">
       <div className="page-header">
         <div>
           <h1>Agents</h1>
-          <p className="text-muted">9 specialized AI agents working autonomously</p>
-        </div>
-        <div className="agents-summary">
-          <span className="badge badge-success">
-            <span className="dot dot-success" />
-            All Systems Operational
-          </span>
+          <p className="text-muted">Workflow stages and approval requirements</p>
         </div>
       </div>
 
@@ -28,7 +14,7 @@ export default function Agents() {
       <div className="card agent-architecture">
         <h3>Agent Orchestration Flow</h3>
         <p className="text-muted" style={{ marginBottom: '1.5rem' }}>
-          LangGraph StateGraph with human-in-the-loop checkpoint
+          LangGraph proposal generation and database-backed approval
         </p>
         <div className="arch-flow">
           <div className="arch-group">
@@ -39,11 +25,11 @@ export default function Agents() {
           <div className="arch-arrow">→</div>
           
           <div className="arch-group" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <span className="arch-label">Dynamic Router</span>
+            <span className="arch-label">Server policy</span>
             <div className="arch-node" style={{ background: '#ec489920', borderColor: '#ec4899', padding: '1.5rem', fontWeight: 'bold', boxShadow: '0 0 15px #ec489940' }}>
-              👑 Supervisor LLM
+              Supervisor
             </div>
-            <span className="text-muted" style={{ fontSize: '0.75rem', marginTop: '0.5rem' }}>Decides next step</span>
+            <span className="text-muted" style={{ fontSize: '0.75rem', marginTop: '0.5rem' }}>Enforces workflow order</span>
           </div>
 
           <div className="arch-arrow">↔</div>
@@ -74,7 +60,7 @@ export default function Agents() {
             <span className="arch-label">Gate & Output</span>
             <div className="arch-stack" style={{ gap: '0.5rem' }}>
               <div className="arch-node human-node">👤 Human Approval</div>
-              <div className="arch-node" style={{ background: '#f9731620', borderColor: '#f97316' }}>🐙 GitHub PR</div>
+              <div className="arch-node" style={{ background: '#f9731620', borderColor: '#f97316' }}>🐙 Draft PR if permitted</div>
             </div>
           </div>
         </div>

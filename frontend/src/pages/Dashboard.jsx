@@ -14,7 +14,7 @@ import '../components/KPICard.css'
 const STATUS_BADGE = {
   completed: 'badge-success',
   running: 'badge-info',
-  awaiting_approval: 'badge-warning',
+  waiting_for_approval: 'badge-warning',
   failed: 'badge-error',
   queued: 'badge-muted',
 }
@@ -34,9 +34,11 @@ export default function Dashboard() {
     init()
   }, [])
 
-  const completedWorkflows = workflows.filter(w => w.status === 'completed').length
-  const runningWorkflows = workflows.filter(w => w.status === 'running' || w.status?.startsWith('routing_to_')).length
+  const completedWorkflows = workflows.filter(w => w.status?.toLowerCase() === 'completed').length
+  const runningWorkflows = workflows.filter(w => w.status?.toLowerCase() === 'running').length
 
+  const scores = workflows.map(w => w.result?.review_result?.overall_score).filter(Number.isFinite)
+  const averageScore = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : '–'
   const recentWorkflows = workflows.slice(0, 4)
   
   const activityData = Array.from({ length: 7 }, (_, i) => {
@@ -58,11 +60,12 @@ export default function Dashboard() {
   let latestCurrentAgent = ''
   if (latestWorkflow && latestWorkflow.result) {
       latestCompletedSteps = latestWorkflow.result.completed_steps || []
-      const status = latestWorkflow.status || ''
+      const status = latestWorkflow.status?.toLowerCase() || ''
+      if (status === 'running') latestCurrentAgent = latestWorkflow.current_agent || ''
       if (status.startsWith('routing_to_')) {
           latestCurrentAgent = status.replace('routing_to_', '')
       }
-      if (['completed', 'failed', 'rejected', 'awaiting_approval'].includes(status)) {
+      if (['completed', 'failed', 'rejected', 'waiting_for_approval'].includes(status)) {
           latestCurrentAgent = ''
       }
   }
@@ -76,7 +79,7 @@ export default function Dashboard() {
             Welcome back, <span className="gradient-text">{user?.full_name?.split(' ')[0] || user?.username || 'Developer'}</span> 👋
           </h1>
           <p className="hero-subtitle">
-            Your autonomous software engineering platform is ready.
+            Recent repository and workflow activity.
             {runningWorkflows > 0 && ` ${runningWorkflows} workflow${runningWorkflows > 1 ? 's' : ''} running.`}
           </p>
         </div>
@@ -100,37 +103,29 @@ export default function Dashboard() {
           subtitle="Connected repos"
           icon={GitBranch}
           color="#6366f1"
-          trend="up"
-          trendValue="+2 this week"
           loading={loading}
         />
         <KPICard
-          title="Workflows Run"
+          title="Recent workflows"
           value={loading ? '–' : workflows.length}
           subtitle={`${completedWorkflows} completed`}
           icon={Workflow}
           color="#06b6d4"
-          trend="up"
-          trendValue="+12%"
           loading={loading}
         />
         <KPICard
-          title="Agents Active"
-          value="9"
-          subtitle="All systems operational"
+          title="Running workflows"
+          value={loading ? "–" : runningWorkflows}
+          subtitle="In recent results"
           icon={Bot}
           color="#10b981"
-          trend="up"
-          trendValue="100% uptime"
         />
         <KPICard
           title="Avg Review Score"
-          value="84"
-          subtitle="Out of 100"
+          value={loading ? "–" : averageScore}
+          subtitle={scores.length + " recent AI reviews"}
           icon={Star}
           color="#f59e0b"
-          trend="up"
-          trendValue="+3 pts"
         />
       </div>
 
@@ -141,11 +136,11 @@ export default function Dashboard() {
           <div className="card-header-row">
             <div>
               <h3>Workflow Activity</h3>
-              <p className="text-muted">Last 7 days</p>
+              <p className="text-muted">Last 7 days within loaded workflows</p>
             </div>
             <span className="badge badge-info">
               <Activity size={12} />
-              Live
+              Snapshot
             </span>
           </div>
           <ResponsiveContainer width="100%" height={180}>
@@ -164,12 +159,12 @@ export default function Dashboard() {
                 contentStyle={{ background: '#13131f', border: '1px solid #2a2a42', borderRadius: '8px', color: '#f1f1f8' }}
               />
               <Area type="monotone" dataKey="workflows" stroke="#6366f1" strokeWidth={2} fill="url(#wfGrad)" name="Workflows" />
-              <Area type="monotone" dataKey="bugs" stroke="#06b6d4" strokeWidth={2} fill="url(#bugGrad)" name="Bugs Fixed" />
+              <Area type="monotone" dataKey="bugs" stroke="#06b6d4" strokeWidth={2} fill="url(#bugGrad)" name="Bug fix requests" />
             </AreaChart>
           </ResponsiveContainer>
           <div className="chart-legend">
             <span className="legend-item"><span className="legend-dot" style={{ background: '#6366f1' }} />Workflows</span>
-            <span className="legend-item"><span className="legend-dot" style={{ background: '#06b6d4' }} />Bugs Fixed</span>
+            <span className="legend-item"><span className="legend-dot" style={{ background: '#06b6d4' }} />Bug fix requests</span>
           </div>
         </div>
 
@@ -187,7 +182,7 @@ export default function Dashboard() {
             ) : recentWorkflows.map(wf => (
               <div key={wf.id} className="recent-item">
                 <div className="recent-item-info">
-                  <span className={`badge ${STATUS_BADGE[wf.status] || 'badge-muted'}`}>
+                  <span className={`badge ${STATUS_BADGE[wf.status?.toLowerCase()] || 'badge-muted'}`}>
                     {wf.status.replace('_', ' ')}
                   </span>
                   <p className="recent-task">{wf.task_description || 'No description'}</p>
@@ -213,7 +208,7 @@ export default function Dashboard() {
         <div className="card-header-row">
           <div>
             <h3>Agent Pipeline</h3>
-            <p className="text-muted">Live orchestration view</p>
+            <p className="text-muted">Latest workflow snapshot</p>
           </div>
           <Link to="/agents" className="btn btn-secondary btn-sm">
             Manage Agents <ArrowRight size={14} />
@@ -231,7 +226,7 @@ export default function Dashboard() {
           </span>
           {latestWorkflow && (
               <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
-                {latestCompletedSteps.length} / 9 agents completed
+                {latestCompletedSteps.length} steps recorded
               </span>
           )}
         </div>

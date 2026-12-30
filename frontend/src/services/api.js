@@ -36,10 +36,6 @@ api.interceptors.response.use(
 // ─── Auth ────────────────────────────────────────────────────────────────────
 export const authApi = {
   register: (data) => api.post('/auth/register', data),
-  login: (email, password) => api.post('/auth/login', null, {
-    params: { username: email, password },
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-  }),
   loginForm: (email, password) => {
     const form = new URLSearchParams()
     form.append('username', email)

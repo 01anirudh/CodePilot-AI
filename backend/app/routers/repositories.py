@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.rbac import check_permission
 from app.database import get_db
 from app.models import Repository, RepositoryStatus
 from app.schemas.auth import RepositoryCreate, RepositoryResponse
@@ -42,6 +43,7 @@ async def create_repository(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_permission(current_user.role, "repositories:write")
     # Parse name from URL if not provided
     match = re.fullmatch(
         r"https://github\.com/([A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9_.-]*?)(?:\.git)?/?",
@@ -103,6 +105,7 @@ async def delete_repository(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_permission(current_user.role, "repositories:delete")
     result = await db.execute(
         select(Repository).where(
             Repository.id == repository_id,
