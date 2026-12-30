@@ -1,8 +1,9 @@
-def test_create_and_list_projects(client):
+def test_create_and_list_projects(authenticated):
+    client = authenticated
     payload = {
         "name": "test-repo",
         "github_url": "https://github.com/testowner/test-repo",
-        "description": "A test repository for unit testing"
+        "description": "A test repository for unit testing",
     }
     response = client.post("/api/projects", json=payload)
     assert response.status_code == 201

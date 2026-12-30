@@ -2,6 +2,7 @@
 Planner Agent — receives a task description and decomposes it into
 a structured execution plan with sub-tasks assigned to specific agents.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -66,14 +67,14 @@ Task: {task_description}
 Workflow Type: {workflow_type}
 
 Repository Analysis:
-- Language: {repo_analysis.get('language', 'Unknown')}
-- Framework: {repo_analysis.get('framework', 'Unknown')}
-- Architecture: {repo_analysis.get('architecture_pattern', 'Unknown')}
-- Tech Stack: {', '.join(repo_analysis.get('tech_stack', []))}
-- Complexity Score: {repo_analysis.get('complexity_score', 5)}/10
-- Services: {', '.join(repo_analysis.get('services', [])[:5])}
-- APIs: {', '.join(repo_analysis.get('apis', [])[:5])}
-- Issues Detected: {', '.join(repo_analysis.get('issues_detected', [])[:3])}
+- Language: {repo_analysis.get("language", "Unknown")}
+- Framework: {repo_analysis.get("framework", "Unknown")}
+- Architecture: {repo_analysis.get("architecture_pattern", "Unknown")}
+- Tech Stack: {", ".join(repo_analysis.get("tech_stack", []))}
+- Complexity Score: {repo_analysis.get("complexity_score", 5)}/10
+- Services: {", ".join(repo_analysis.get("services", [])[:5])}
+- APIs: {", ".join(repo_analysis.get("apis", [])[:5])}
+- Issues Detected: {", ".join(repo_analysis.get("issues_detected", [])[:3])}
 """
 
     messages = [
@@ -89,25 +90,7 @@ Repository Analysis:
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        plan = json.loads(content)
-    except json.JSONDecodeError:
-        plan = {
-            "task_summary": task_description,
-            "steps": [
-                {"step": 1, "agent": "analyzer", "action": "Analyze repository", "input": "repo_data", "output": "analysis", "depends_on": []},
-                {"step": 2, "agent": "knowledge", "action": "Build knowledge base", "input": "file_contents", "output": "embeddings", "depends_on": [1]},
-                {"step": 3, "agent": "codegen", "action": "Generate solution code", "input": "analysis + task", "output": "code_changes", "depends_on": [2]},
-                {"step": 4, "agent": "testing", "action": "Write tests for changes", "input": "code_changes", "output": "test_files", "depends_on": [3]},
-                {"step": 5, "agent": "reviewer", "action": "Review all changes", "input": "code_changes + tests", "output": "review_report", "depends_on": [4]},
-                {"step": 6, "agent": "docs", "action": "Update documentation", "input": "code_changes", "output": "updated_docs", "depends_on": [3]},
-                {"step": 7, "agent": "github", "action": "Create pull request", "input": "all_changes", "output": "pull_request", "depends_on": [5, 6]},
-            ],
-            "estimated_duration_minutes": 15,
-            "complexity": "medium",
-            "agents_required": ["analyzer", "knowledge", "codegen", "testing", "reviewer", "docs", "github"],
-            "risk_assessment": "Standard workflow risk",
-            "success_criteria": "All agents complete and PR is created",
-        }
-
-    return plan
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
+    return result

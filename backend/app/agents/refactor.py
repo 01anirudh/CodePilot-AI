@@ -2,6 +2,7 @@
 Refactoring Agent — detects code smells, SOLID violations, duplications,
 and suggests/applies improvements.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -59,7 +60,7 @@ async def run_refactor_agent(
         [f"File: {f['path']}\n{f.get('content', '')[:1500]}" for f in files[:5]]
     )
 
-    prompt = f"""Analyze and refactor the following code from a {repo_analysis.get('language', '')} {repo_analysis.get('framework', '')} project:
+    prompt = f"""Analyze and refactor the following code from a {repo_analysis.get("language", "")} {repo_analysis.get("framework", "")} project:
 
 {file_contents}
 
@@ -78,16 +79,7 @@ Identify all code quality issues and provide refactored versions."""
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        result = {
-            "issues": [],
-            "refactored_files": [],
-            "quality_score_before": 6,
-            "quality_score_after": 8,
-            "summary": "Refactoring analysis complete",
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
     return result

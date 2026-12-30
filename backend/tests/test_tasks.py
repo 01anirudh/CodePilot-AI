@@ -1,12 +1,13 @@
 import uuid
 
 
-def test_agent_run_and_task_lifecycle(client):
+def test_agent_run_and_task_lifecycle(authenticated):
+    client = authenticated
     # 1. Create a project first
     project_payload = {
         "name": "fastapi-demo",
         "github_url": "https://github.com/demo/fastapi-demo",
-        "description": "Demo project"
+        "description": "Demo project",
     }
     proj_res = client.post("/api/projects", json=project_payload)
     assert proj_res.status_code == 201
@@ -16,7 +17,7 @@ def test_agent_run_and_task_lifecycle(client):
     task_payload = {
         "project_id": project_id,
         "task": "Add user authentication and rate limiting",
-        "workflow_type": "full"
+        "workflow_type": "full",
     }
     run_res = client.post("/api/agents/run", json=task_payload)
     assert run_res.status_code == 202
@@ -51,14 +52,14 @@ def test_agent_run_and_task_lifecycle(client):
     # 5. Approve task
     approve_res = client.post(
         f"/api/tasks/{task_id}/approve",
-        json={"approved": True, "comment": "Approved by reviewer"}
+        json={"approved": True, "comment": "Approved by reviewer"},
     )
-    assert approve_res.status_code == 200
-    approve_data = approve_res.json()
-    assert approve_data["status"] in ["CODING", "RUNNING"]
+    # QUEUED has no reviewable artifact.
+    assert approve_res.status_code == 409
 
 
-def test_invalid_task_id(client):
+def test_invalid_task_id(authenticated):
+    client = authenticated
     fake_id = str(uuid.uuid4())
     res = client.get(f"/api/tasks/{fake_id}")
     assert res.status_code == 404

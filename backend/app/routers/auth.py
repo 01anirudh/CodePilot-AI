@@ -1,7 +1,7 @@
 """
 Authentication router — register, login, current user.
 """
-from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,15 +10,14 @@ import uuid
 
 from app.database import get_db
 from app.models import User, UserRole
-from app.schemas.auth import (
-    UserCreate, UserResponse, TokenResponse, UserLogin
-)
+from app.schemas.auth import UserCreate, UserResponse, TokenResponse
 from app.core.security import (
-    get_password_hash, verify_password,
-    create_access_token, decode_access_token,
+    get_password_hash,
+    verify_password,
+    create_access_token,
+    decode_access_token,
 )
 from app.core.audit import log_action
-from app.config import settings
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
@@ -29,8 +28,6 @@ async def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    if not token:
-        token = request.query_params.get("token")
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -44,22 +41,34 @@ async def get_current_user(
             detail="Invalid or expired token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user_id = payload.get("sub")
-    result = await db.execute(select(User).where(User.id == uuid.UUID(user_id)))
+    try:
+        user_id = uuid.UUID(str(payload.get("sub")))
+    except ValueError:
+        raise HTTPException(401, "Invalid token subject")
+    result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive",
+        )
     return user
 
 
 @router.post("/register", response_model=UserResponse, status_code=201)
-async def register(user_data: UserCreate, request: Request, db: AsyncSession = Depends(get_db)):
+async def register(
+    user_data: UserCreate, request: Request, db: AsyncSession = Depends(get_db)
+):
     # Check if email/username already exists
     existing = await db.execute(
-        select(User).where((User.email == user_data.email) | (User.username == user_data.username))
+        select(User).where(
+            (User.email == user_data.email) | (User.username == user_data.username)
+        )
     )
-    if existing.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Email or username already registered")
+    if existing.scalars().first():
+        raise HTTPException(
+            status_code=400, detail="Email or username already registered"
+        )
 
     user = User(
         id=uuid.uuid4(),
@@ -71,16 +80,29 @@ async def register(user_data: UserCreate, request: Request, db: AsyncSession = D
     )
     db.add(user)
     await db.flush()
-    await log_action(db, "user.registered", str(user.id), "user", str(user.id),
-                     {"username": user.username}, request.client.host if request.client else None)
+    await log_action(
+        db,
+        "user.registered",
+        str(user.id),
+        "user",
+        str(user.id),
+        {"username": user.username},
+        request.client.host if request.client else None,
+    )
     return user
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
+async def login(
+    form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)
+):
     result = await db.execute(select(User).where(User.email == form_data.username))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    if (
+        not user
+        or not user.is_active
+        or not verify_password(form_data.password, user.hashed_password)
+    ):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     token = create_access_token({"sub": str(user.id), "role": user.role.value})

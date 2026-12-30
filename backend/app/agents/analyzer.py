@@ -2,6 +2,7 @@
 Repository Analyzer Agent — reads folder structure, detects frameworks,
 identifies dependencies, and builds an architecture map.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -49,11 +50,11 @@ async def run_analyzer_agent(
     # Build context
     file_paths = [item["path"] for item in tree if item.get("type") == "blob"]
     context = f"""
-        Repository: {repo_data.get('full_name', 'unknown')}
-        Description: {repo_data.get('description', 'N/A')}
-        Primary Language: {repo_data.get('language', 'Unknown')}
-        Stars: {repo_data.get('stargazers_count', 0)}
-        Default Branch: {repo_data.get('default_branch', 'main')}
+        Repository: {repo_data.get("full_name", "unknown")}
+        Description: {repo_data.get("description", "N/A")}
+        Primary Language: {repo_data.get("language", "Unknown")}
+        Stars: {repo_data.get("stargazers_count", 0)}
+        Default Branch: {repo_data.get("default_branch", "main")}
 
         File Tree (first 200 files):
         {chr(10).join(file_paths[:200])}
@@ -76,26 +77,7 @@ async def run_analyzer_agent(
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        # Fallback structured result
-        result = {
-            "language": repo_data.get("language", "Unknown"),
-            "framework": "Unknown",
-            "architecture_pattern": "Unknown",
-            "services": [],
-            "apis": [],
-            "dependencies": [],
-            "folder_structure_summary": "Analysis in progress",
-            "complexity_score": 5,
-            "tech_stack": [repo_data.get("language", "Unknown")],
-            "entry_points": [],
-            "test_framework": None,
-            "ci_cd": None,
-            "issues_detected": [],
-            "recommendations": [],
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
     return result

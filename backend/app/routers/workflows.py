@@ -1,18 +1,25 @@
 """
 Workflows router — create, monitor, approve, and stream workflow executions.
 """
+
 import uuid
 import json
 import asyncio
 from typing import AsyncGenerator
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.core.rbac import check_permission
 from app.database import get_db
-from app.models import Workflow, WorkflowStatus, WorkflowType, AgentRun, PullRequest, PRStatus, Repository
-from app.schemas.auth import WorkflowCreate, WorkflowResponse, AgentRunResponse, PRApproval, PullRequestResponse
+from app.models import Workflow, WorkflowStatus, WorkflowType, AgentRun, Repository
+from app.schemas.auth import (
+    WorkflowCreate,
+    WorkflowResponse,
+    AgentRunResponse,
+    PRApproval,
+)
 from app.routers.auth import get_current_user
 from app.models import User
 from app.core.audit import log_action
@@ -40,10 +47,10 @@ async def list_workflows(
 @router.post("/", response_model=WorkflowResponse, status_code=201)
 async def create_workflow(
     data: WorkflowCreate,
-    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    check_permission(current_user.role, "workflows:write")
     # Validate repository access
     repo_result = await db.execute(
         select(Repository).where(
@@ -58,7 +65,7 @@ async def create_workflow(
     try:
         wf_type = WorkflowType(data.workflow_type)
     except ValueError:
-        wf_type = WorkflowType.FULL
+        raise HTTPException(422, "Unknown workflow type")
 
     workflow = Workflow(
         id=uuid.uuid4(),
@@ -70,34 +77,46 @@ async def create_workflow(
     )
     db.add(workflow)
     await db.flush()
-    await log_action(db, "workflow.created", str(current_user.id), "workflow", str(workflow.id),
-                     {"task": data.task_description, "type": data.workflow_type})
-
-    # Trigger Celery workflow
-    background_tasks.add_task(
-        _trigger_workflow,
+    await log_action(
+        db,
+        "workflow.created",
+        str(current_user.id),
+        "workflow",
         str(workflow.id),
-        str(data.repository_id),
-        data.task_description,
-        data.workflow_type,
-        current_user.github_token,
+        {"type": data.workflow_type},
     )
+    from app.workers.tasks import run_workflow
 
+    await dispatch(db, workflow, run_workflow)
     return workflow
 
 
-async def _trigger_workflow(workflow_id, repository_id, task_description, workflow_type, github_token):
-    from app.workers.tasks import run_workflow
-    task = run_workflow.delay(workflow_id, repository_id, task_description, workflow_type, github_token)
-    from app.database import AsyncSessionLocal
-    async with AsyncSessionLocal() as db:
-        from sqlalchemy import update
+async def dispatch(db, wf, task):
+    # Commit before enqueue. Only undo an unclaimed dispatch on ambiguous failure.
+    await db.commit()
+    try:
+        job = await asyncio.to_thread(task.delay, str(wf.id))
+    except Exception:
+        retry = wf.status == WorkflowStatus.APPROVED
         await db.execute(
             update(Workflow)
-            .where(Workflow.id == workflow_id)
-            .values(celery_task_id=task.id)
+            .where(Workflow.id == wf.id, Workflow.status == wf.status)
+            .values(
+                status=WorkflowStatus.WAITING_FOR_APPROVAL
+                if retry
+                else WorkflowStatus.FAILED,
+                result={
+                    k: v
+                    for k, v in (wf.result or {}).items()
+                    if k not in ("approved_revision", "approved_by", "human_approved")
+                },
+                error_message="Queue unavailable",
+            )
         )
         await db.commit()
+        raise HTTPException(503, "Queue unavailable. Refresh before retrying.")
+    wf.celery_task_id = job.id
+    await db.commit()
 
 
 @router.get("/{workflow_id}", response_model=WorkflowResponse)
@@ -124,6 +143,7 @@ async def get_agent_runs(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    await get_workflow(workflow_id, db, current_user)
     result = await db.execute(
         select(AgentRun)
         .where(AgentRun.workflow_id == workflow_id)
@@ -140,16 +160,22 @@ async def stream_workflow_logs(
 ):
     """Server-Sent Events endpoint for real-time workflow log streaming."""
 
+    await get_workflow(workflow_id, db, current_user)
+    uid = current_user.id
+    await db.commit()
+
     async def event_generator() -> AsyncGenerator[str, None]:
         from app.database import AsyncSessionLocal
-        
+
         prev_count = 0
         max_polls = 120  # 2 minutes max streaming
 
-        async with AsyncSessionLocal() as session:
-            for _ in range(max_polls):
+        for _ in range(max_polls):
+            async with AsyncSessionLocal() as session:
                 result = await session.execute(
-                    select(Workflow).where(Workflow.id == workflow_id)
+                    select(Workflow).where(
+                        Workflow.id == workflow_id, Workflow.created_by == uid
+                    )
                 )
                 workflow = result.scalar_one_or_none()
                 if not workflow:
@@ -167,13 +193,13 @@ async def stream_workflow_logs(
                 if workflow.status in (
                     WorkflowStatus.COMPLETED,
                     WorkflowStatus.FAILED,
-                    WorkflowStatus.AWAITING_APPROVAL,
+                    WorkflowStatus.WAITING_FOR_APPROVAL,
                     WorkflowStatus.REJECTED,
                 ):
                     yield f"data: {json.dumps({'status': workflow.status.value, 'done': True})}\n\n"
                     break
 
-                await asyncio.sleep(2)
+            await asyncio.sleep(2)
 
     return StreamingResponse(
         event_generator(),
@@ -192,40 +218,63 @@ async def approve_workflow(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Human-in-the-loop approval for pending workflows."""
+    check_permission(current_user.role, "workflows:approve")
+    from app.agents.release_policy import check_proposal, release_blocker
+    from app.workers.tasks import resume_workflow
+    from app.config import settings
+
+    wf = await get_workflow(workflow_id, db, current_user)
+    state = wf.result or {}
+    if (
+        wf.status != WorkflowStatus.WAITING_FOR_APPROVAL
+        or not approval.revision
+        or approval.revision != state.get("revision")
+    ):
+        raise HTTPException(409, "Refresh the pending proposal")
+    target = WorkflowStatus.REJECTED
+    if approval.approved:
+        repo = await db.get(Repository, wf.repository_id)
+        if not repo or repo.owner_id != current_user.id:
+            raise HTTPException(404, "Repository not found")
+        try:
+            check_proposal(state, wf, repo)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(409, "Stale proposal")
+        state = {
+            **state,
+            "human_approved": True,
+            "approved_by": str(current_user.id),
+            "approved_revision": approval.revision,
+        }
+        if release_blocker(state) or settings.REQUIRE_EXECUTED_TESTS:
+            raise HTTPException(
+                409, "Review or isolated test execution requirements unsatisfied"
+            )
+        target = WorkflowStatus.APPROVED
     result = await db.execute(
-        select(Workflow).where(
+        update(Workflow)
+        .where(
             Workflow.id == workflow_id,
             Workflow.created_by == current_user.id,
+            Workflow.status == WorkflowStatus.WAITING_FOR_APPROVAL,
+            Workflow.result["revision"].as_string() == approval.revision,
         )
+        .values(status=target, result=state, error_message=None)
+        .execution_options(synchronize_session=False)
     )
-    workflow = result.scalar_one_or_none()
-    if not workflow:
-        raise HTTPException(status_code=404, detail="Workflow not found")
-
-    if workflow.status != WorkflowStatus.AWAITING_APPROVAL:
-        raise HTTPException(status_code=400, detail=f"Workflow is not awaiting approval (status: {workflow.status})")
-
+    if result.rowcount != 1:
+        raise HTTPException(409, "Already decided")
+    await db.refresh(wf)
+    await log_action(
+        db,
+        "workflow." + target.value.lower(),
+        str(current_user.id),
+        "workflow",
+        str(wf.id),
+        {"revision": approval.revision},
+    )
     if approval.approved:
-        workflow.status = WorkflowStatus.APPROVED
-        await log_action(db, "workflow.approved", str(current_user.id), "workflow", str(workflow_id),
-                         {"comment": approval.comment})
-        # Resume the LangGraph workflow with approval
-        from app.agents.graph import workflow_graph
-        config = {"configurable": {"thread_id": str(workflow_id)}}
-        # Update state with human approval
-        await workflow_graph.aupdate_state(
-            config,
-            {"human_approved": True},
-            as_node="human_approval",
-        )
-        
-        # Trigger Celery task to resume graph
-        from app.workers.tasks import resume_workflow
-        resume_workflow.delay(str(workflow_id))
+        await dispatch(db, wf, resume_workflow)
     else:
-        workflow.status = WorkflowStatus.REJECTED
-        await log_action(db, "workflow.rejected", str(current_user.id), "workflow", str(workflow_id),
-                         {"comment": approval.comment})
-
-    return workflow
+        await db.commit()
+    return wf

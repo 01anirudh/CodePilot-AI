@@ -2,6 +2,7 @@
 Knowledge Agent — chunks code files, generates embeddings, and stores them in Qdrant.
 Also handles semantic search over the codebase.
 """
+
 import re
 from typing import Any
 from app.services.llm_service import get_embeddings
@@ -9,9 +10,28 @@ from app.services import qdrant_service
 
 
 CODE_EXTENSIONS = {
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".go", ".rs", ".cpp",
-    ".c", ".h", ".cs", ".rb", ".php", ".swift", ".kt", ".scala",
-    ".yaml", ".yml", ".json", ".toml", ".md",
+    ".py",
+    ".js",
+    ".ts",
+    ".jsx",
+    ".tsx",
+    ".java",
+    ".go",
+    ".rs",
+    ".cpp",
+    ".c",
+    ".h",
+    ".cs",
+    ".rb",
+    ".php",
+    ".swift",
+    ".kt",
+    ".scala",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".toml",
+    ".md",
 }
 
 MAX_CHUNK_SIZE = 1000  # tokens approx
@@ -72,13 +92,15 @@ async def run_knowledge_agent(
         chunks = chunk_code(content)
         for chunk_idx, chunk in enumerate(chunks):
             batch_embeddings.append(chunk)
-            batch_payloads.append({
-                "repository_id": repository_id,
-                "file_path": path,
-                "chunk_index": chunk_idx,
-                "content": chunk[:500],  # Store preview
-                "file_extension": path.rsplit(".", 1)[-1] if "." in path else "",
-            })
+            batch_payloads.append(
+                {
+                    "repository_id": repository_id,
+                    "file_path": path,
+                    "chunk_index": chunk_idx,
+                    "content": chunk[:500],  # Store preview
+                    "file_extension": path.rsplit(".", 1)[-1] if "." in path else "",
+                }
+            )
 
         total_files += 1
         if on_progress:
@@ -86,7 +108,7 @@ async def run_knowledge_agent(
 
         # Flush batch
         if len(batch_embeddings) >= batch_size:
-            vectors = embedder.embed_documents(batch_embeddings)
+            vectors = await embedder.aembed_documents(batch_embeddings)
             await qdrant_service.upsert_embeddings(vectors, batch_payloads)
             total_chunks += len(batch_embeddings)
             batch_embeddings = []
@@ -94,7 +116,7 @@ async def run_knowledge_agent(
 
     # Flush remainder
     if batch_embeddings:
-        vectors = embedder.embed_documents(batch_embeddings)
+        vectors = await embedder.aembed_documents(batch_embeddings)
         await qdrant_service.upsert_embeddings(vectors, batch_payloads)
         total_chunks += len(batch_embeddings)
 
@@ -108,6 +130,6 @@ async def run_knowledge_agent(
 async def semantic_search(query: str, repository_id: str, limit: int = 5) -> list[dict]:
     """Search the knowledge base for relevant code."""
     embedder = get_embeddings()
-    query_vector = embedder.embed_query(query)
+    query_vector = await embedder.aembed_query(query)
     results = await qdrant_service.search_similar(query_vector, repository_id, limit)
     return results

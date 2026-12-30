@@ -2,6 +2,7 @@
 Code Review Agent — reviews code for complexity, security vulnerabilities,
 performance issues and maintainability, generating a detailed report.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -59,18 +60,20 @@ async def run_reviewer_agent(
     llm = get_llm(temperature=0.1)
 
     files_content = "\n\n---\n".join(
-        [f"File: {f['path']}\n{f.get('content', '')[:1500]}"
-         for f in generated_code.get("files", [])[:4]]
+        [
+            f"File: {f['path']}\n{f.get('content', '')}"
+            for f in generated_code.get("files", [])
+        ]
     )
 
-    test_summary = f"Tests generated: {test_results.get('total_test_count', 0)}, Coverage: {test_results.get('coverage_estimate', 'unknown')}"
+    test_summary = "Generated test drafts only. No execution or coverage data."
 
-    prompt = f"""Review this {repo_analysis.get('language', '')} code thoroughly.
+    prompt = f"""Review this {repo_analysis.get("language", "")} code thoroughly.
 
 {test_summary}
 
 Code to review:
-{files_content or 'No code files provided.'}
+{files_content or "No code files provided."}
 
 Provide a comprehensive security, performance, and quality review."""
 
@@ -87,26 +90,13 @@ Provide a comprehensive security, performance, and quality review."""
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        result = {
-            "overall_score": 75,
-            "verdict": "approve",
-            "summary": "Code review complete. Overall quality is acceptable.",
-            "dimensions": {
-                "complexity": {"score": 75, "notes": "Acceptable complexity"},
-                "security": {"score": 80, "notes": "No critical vulnerabilities found", "vulnerabilities": []},
-                "performance": {"score": 75, "notes": "Performance acceptable"},
-                "maintainability": {"score": 75, "notes": "Code is maintainable"},
-                "test_coverage": {"score": 70, "notes": "Test coverage is adequate"},
-                "documentation": {"score": 65, "notes": "Documentation could be improved"},
-            },
-            "issues": [],
-            "positive_aspects": ["Clean code structure"],
-            "required_changes": [],
-            "optional_improvements": ["Add more documentation"],
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
+    if (
+        result.get("verdict") not in ("approve", "request_changes", "reject")
+        or type(result.get("overall_score")) is not int
+        or not 0 <= result["overall_score"] <= 100
+    ):
+        raise ValueError("Malformed review")
     return result

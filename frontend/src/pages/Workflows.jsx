@@ -27,6 +27,7 @@ const STATUS_CONFIG = {
   reviewing:            { icon: <Clock size={16} />, cls: 'badge-info',     label: 'Reviewing' },
   waiting_for_approval: { icon: <Clock size={16} />, cls: 'badge-warning',  label: 'Waiting for Approval' },
   awaiting_approval:    { icon: <Clock size={16} />, cls: 'badge-warning',  label: 'Awaiting Approval' },
+  approved:             { icon: <Clock size={16} />, cls: 'badge-info', label: 'Approved for draft' },
   completed:            { icon: <CheckCircle2 size={16} />, cls: 'badge-success', label: 'Completed' },
   failed:               { icon: <XCircle size={16} />, cls: 'badge-error',  label: 'Failed' },
   rejected:             { icon: <XCircle size={16} />, cls: 'badge-error',  label: 'Rejected' },
@@ -64,7 +65,11 @@ export default function Workflows() {
   }
 
   const handleApprove = async (wfId, approved) => {
-    await approveWorkflow(wfId, approved, '')
+    try {
+      await approveWorkflow(wfId, approved, '', workflows.find(w => w.id === wfId)?.result?.revision)
+    } catch (err) {
+      window.alert(err.response?.data?.detail || 'Decision failed. Refresh and retry.')
+    }
     fetchWorkflows()
   }
 
@@ -249,16 +254,16 @@ function WorkflowCard({ workflow, expanded, onToggle, onApprove }) {
     }
   }, [expanded, workflow.id, statusKey])
 
-  let currentAgent = ''
+  let currentAgent = workflow.current_agent || ''
   let thinking = ''
   let completedSteps = result.completed_steps ? [...result.completed_steps] : []
   
   const lastSupervisorLog = [...liveLogs].reverse().find(l => l.agent === 'supervisor' && l.status === 'routed')
   if (lastSupervisorLog) {
-      const match = lastSupervisorLog.message.match(/Routing to (\w+): (.*)/)
+      const match = lastSupervisorLog.message.match(/Routing to (\w+)(?:: (.*))?/)
       if (match) {
           currentAgent = match[1]
-          thinking = match[2]
+          thinking = match[2] || ''
       }
   }
 
@@ -329,16 +334,17 @@ function WorkflowCard({ workflow, expanded, onToggle, onApprove }) {
             </div>
           )}
 
+          {result.testing_result && <p>Generated test files {result.testing_result.test_files?.length || 0} · Not executed · AI review {result.review_result?.verdict || 'pending'}</p>}
           {/* GitHub Result */}
           {result.github_result?.pr_url && (
             <div className="alert alert-success">
               🐙 Pull Request: <a href={result.github_result.pr_url} target="_blank" rel="noreferrer">{result.github_result.pr_url}</a>
-              {result.github_result.simulated && ' (simulated — add GITHUB_TOKEN to create real PR)'}
+
             </div>
           )}
 
           {/* Generated Code Review */}
-          {workflow.status === 'awaiting_approval' && (
+          {statusKey === 'waiting_for_approval' && (
             <div className="wf-plan-box" style={{ marginTop: '1.5rem' }}>
               <h4>Review Generated Code</h4>
               <p className="text-muted">Review the files created or modified by the agents below:</p>
@@ -384,11 +390,12 @@ function WorkflowCard({ workflow, expanded, onToggle, onApprove }) {
           )}
 
           {/* Approval */}
-          {workflow.status === 'awaiting_approval' && (
+          {statusKey === 'waiting_for_approval' && (
             <div className="approval-section">
               <div className="approval-header">
                 <h4>👤 Human Approval Required</h4>
-                <p className="text-muted">Review the generated code and plan before creating the pull request</p>
+                <p className="text-muted">Review the codegen files for base {result.base_sha}. Only these files go into the draft PR.
+                {result.execution_required && ' Publication blocked until isolated tests are available.'}</p>
               </div>
               <div className="approval-actions">
                 <button
@@ -399,7 +406,7 @@ function WorkflowCard({ workflow, expanded, onToggle, onApprove }) {
                 </button>
                 <button
                   className="btn btn-primary"
-                  onClick={() => onApprove(workflow.id, true)}
+                  disabled={result.execution_required || !result.revision} onClick={() => onApprove(workflow.id, true)}
                 >
                   ✓ Approve & Create PR
                 </button>

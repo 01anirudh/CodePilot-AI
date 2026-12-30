@@ -2,6 +2,7 @@
 Testing Agent — automatically generates unit tests, integration tests,
 mock objects and edge cases for the generated code.
 """
+
 import json
 from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -15,8 +16,7 @@ Return a JSON object with:
     {
       "path": "tests/test_filename.py",
       "content": "full test file content",
-      "test_count": number,
-      "coverage_estimate": "percentage"
+      "test_count": number
     }
   ],
   "test_strategy": {
@@ -27,7 +27,6 @@ Return a JSON object with:
   },
   "framework_used": "pytest|jest|junit|etc",
   "total_test_count": number,
-  "coverage_estimate": "estimated % coverage",
   "summary": "what was tested"
 }
 
@@ -60,17 +59,19 @@ async def run_testing_agent(
     llm = get_llm(temperature=0.1)
 
     files_content = "\n\n---\n".join(
-        [f"File: {f['path']}\n{f.get('content', '')[:2000]}"
-         for f in generated_code.get("files", [])[:3]]
+        [
+            f"File: {f['path']}\n{f.get('content', '')[:2000]}"
+            for f in generated_code.get("files", [])[:3]
+        ]
     )
 
-    prompt = f"""Generate comprehensive tests for this {repo_analysis.get('language', '')} code.
+    prompt = f"""Generate comprehensive tests for this {repo_analysis.get("language", "")} code.
 
 Task that was implemented: {task_description}
-Test Framework: {repo_analysis.get('test_framework', 'auto-detect')}
+Test Framework: {repo_analysis.get("test_framework", "auto-detect")}
 
 Code to test:
-{files_content or 'No generated files provided.'}
+{files_content or "No generated files provided."}
 
 Generate thorough tests with full coverage."""
 
@@ -87,22 +88,25 @@ Generate thorough tests with full coverage."""
         if content.startswith("json"):
             content = content[4:]
 
-    try:
-        result = json.loads(content)
-    except json.JSONDecodeError:
-        result = {
-            "test_files": [],
-            "test_strategy": {
-                "unit_tests": True,
-                "integration_tests": True,
-                "mock_objects": True,
-                "edge_cases": [],
-            },
-            "framework_used": repo_analysis.get("test_framework", "pytest"),
-            "total_test_count": 0,
-            "coverage_estimate": "0%",
-            "summary": "Test generation complete",
-            "raw_response": content,
-        }
-
+    result = json.loads(content)
+    if not isinstance(result, dict):
+        raise ValueError("Expected an object")
+    files = result.get("test_files")
+    if (
+        not isinstance(files, list)
+        or not files
+        or not all(
+            isinstance(f, dict)
+            and isinstance(f.get("path"), str)
+            and isinstance(f.get("content"), str)
+            and f["content"].strip()
+            for f in files
+        )
+    ):
+        raise ValueError("Missing test drafts")
+    result = {
+        "test_files": [{"path": f["path"], "content": f["content"]} for f in files],
+        "execution": "not_run",
+        "executed": 0,
+    }
     return result

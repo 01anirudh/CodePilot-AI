@@ -25,7 +25,7 @@ const useAppStore = create(
 
       logout: () => {
         localStorage.removeItem('codepilot_token')
-        set({ user: null, token: null, isAuthenticated: false })
+        set({ user: null, token: null, isAuthenticated: false, repositories: [], workflows: [], activeWorkflow: null, workflowLogs: [] })
       },
 
       fetchMe: async () => {
@@ -92,8 +92,8 @@ const useAppStore = create(
       setActiveWorkflow: (wf) => set({ activeWorkflow: wf, workflowLogs: [] }),
       addWorkflowLog: (log) => set((s) => ({ workflowLogs: [...s.workflowLogs, log] })),
 
-      approveWorkflow: async (id, approved, comment) => {
-        const res = await workflowApi.approve(id, approved, comment)
+      approveWorkflow: async (id, approved, comment, revision) => {
+        const res = await workflowApi.approve(id, approved, comment, revision)
         set((s) => ({
           workflows: s.workflows.map((w) => (w.id === id ? res.data : w)),
         }))
